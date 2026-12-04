@@ -1,4 +1,6 @@
 # LeNotch changelog
+## 1.1.7
+- Bug fixes & improvements
 
 ## 1.1.6
 - Bug fixes & improvements
