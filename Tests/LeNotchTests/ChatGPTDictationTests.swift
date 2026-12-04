@@ -42,8 +42,61 @@ final class ChatGPTDictationTests: XCTestCase {
     }
 
     func testEmptyOversizedAndNonfiniteAudioAreRejected() {
-        for samples: [Float] in [[], [.nan], [.infinity], [-.infinity], Array(repeating: 0, count: 91 * 16_000 + 1)] {
+        for samples: [Float] in [[], [.nan], [.infinity], [-.infinity], Array(repeating: 0, count: 90 * 16_000 + 1)] {
             XCTAssertThrowsError(try ChatGPTDictation.wav(samples))
+        }
+    }
+
+    @MainActor
+    func testLongRecordingUploadsAudioAfterNinetySecondsAndJoinsTheTextInOrder() async throws {
+        let samples: [Float] = Array(repeating: 0, count: 90 * 16_000) + Array(repeating: 0.5, count: 5 * 16_000)
+        var partials: [String] = []
+        var uploads = 0
+        let text = try await ChatGPTDictation.transcribeChunks(samples, onPartial: { partials.append($0) }) { audio in
+            uploads += 1
+            if uploads == 1 {
+                XCTAssertEqual(audio.count, 44 + 90 * 48_000)
+                return "First phrase."
+            }
+            XCTAssertEqual(audio.count, 44 + 5 * 48_000)
+            XCTAssertEqual(self.uint16(audio, 44), 16_384)
+            return "Spoken after the old limit."
+        }
+        XCTAssertEqual(uploads, 2)
+        XCTAssertEqual(text, "First phrase. Spoken after the old limit.")
+        XCTAssertEqual(partials, ["First phrase.", text])
+    }
+
+    @MainActor
+    func testLongRecordingSplitsInAQuietSpotWithoutLosingSamples() async throws {
+        let count = 91 * 16_000
+        var samples: [Float] = Array(repeating: 0.5, count: count)
+        let silence = (89 * 16_000)..<(89 * 16_000 + 320)
+        samples.replaceSubrange(silence, with: repeatElement(0, count: silence.count))
+        var lengths: [Int] = []
+        _ = try await ChatGPTDictation.transcribeChunks(samples, onPartial: { _ in }) { audio in
+            lengths.append((audio.count - 44) / 2)
+            return "Words."
+        }
+        guard lengths.count == 2 else { return XCTFail("Expected two uploads, got \(lengths.count)") }
+        XCTAssertTrue(silence.contains(lengths[0] * 2 / 3))
+        XCTAssertEqual(lengths.reduce(0, +), count * 3 / 2)
+    }
+
+    @MainActor
+    func testALaterUploadFailureDoesNotEraseTheCompletedTranscript() async {
+        let samples: [Float] = Array(repeating: 0, count: 91 * 16_000)
+        var partials: [String] = []
+        do {
+            _ = try await ChatGPTDictation.transcribeChunks(samples, onPartial: { partials.append($0) }) { _ in
+                if !partials.isEmpty { throw ChatGPTDictation.Failure.timedOut }
+                return "Text before the failure."
+            }
+            XCTFail("The full transcript should fail when an upload times out")
+        } catch ChatGPTDictation.Failure.timedOut {
+            XCTAssertEqual(partials, ["Text before the failure."])
+        } catch {
+            XCTFail("Unexpected error: \(error)")
         }
     }
 

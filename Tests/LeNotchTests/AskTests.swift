@@ -451,6 +451,33 @@ final class AskTests: XCTestCase {
         XCTAssertFalse(MediaKeyTap.isAskChord([]))
     }
 
+    func testChatShortcutKeepsANewQuestionOpenBeforeTheFieldTakesFocus() {
+        let (d, s, _) = director()
+        defer { d.stopAll() }
+        // The surface checks the current cursor position as soon as it lays out the new card.
+        // Opening via the shortcut doesn't put the pointer over the notch or focus the field immediately.
+        d.toggleToolShortcut(.chat)
+        XCTAssertEqual(d.island.askOpen, .codex)
+        XCTAssertFalse(d.replyFocused)
+        d.pointerMoved(hit: nil, corridor: false, buttonDown: false)
+        s.advance(10)
+        XCTAssertTrue(d.island.opened)
+        XCTAssertEqual(d.island.askOpen, .codex)
+
+        d.toggleToolShortcut(.chat)
+        XCTAssertFalse(d.island.opened, "A deliberate second press still closes the card")
+    }
+
+    func testClickingOutsideStillDismissesANewQuestion() {
+        let (d, _, _) = director()
+        defer { d.stopAll() }
+        d.toggleToolShortcut(.chat)
+        XCTAssertNotNil(d.island.askOpen)
+        d.clickOutside()
+        XCTAssertNil(d.island.askOpen)
+        XCTAssertFalse(d.island.opened)
+    }
+
     // ASK10: the shortcut toggles Ask; it opens into the last conversation only within 10 minutes of its last message.
     func testASK10ToggleAndContinueWindow() {
         let (d, _, _) = director()

@@ -18,16 +18,14 @@ final class DictationDeliveryTests: XCTestCase {
 
     private func environment(blocker: DictationTextInserter.Reason? = nil,
                              pressed: @escaping @MainActor (String?) -> Void = { _ in },
-                             presses: Bool = true,
-                             restoreAfter: Duration = .milliseconds(20)) -> DictationTextInserter.Environment {
+                             presses: Bool = true) -> DictationTextInserter.Environment {
         let board = pasteboard!
         return .init(blocker: { blocker },
                      pressPaste: { pressed(board.string(forType: .string)); return presses },
-                     settle: {},
-                     restoreAfter: restoreAfter)
+                     settle: {})
     }
 
-    func testPastesTheTranscriptWithCommandVThenRestoresTheClipboard() async throws {
+    func testPastesTheTranscriptWithCommandVAndKeepsItOnTheClipboard() async throws {
         pasteboard.clearContents()
         pasteboard.setString("what I copied before", forType: .string)
         var onClipboardWhenPasting: String?
@@ -39,8 +37,8 @@ final class DictationDeliveryTests: XCTestCase {
         XCTAssertEqual(result, .pasted)
         XCTAssertEqual(presses, 1, "⌘V is pressed exactly once")
         XCTAssertEqual(onClipboardWhenPasting, "hello from dictation", "the transcript is what ⌘V pastes")
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(pasteboard.string(forType: .string), "what I copied before", "your clipboard comes back")
+        try await Task.sleep(for: .milliseconds(1_600))
+        XCTAssertEqual(pasteboard.string(forType: .string), "hello from dictation")
     }
 
     func testTheTranscriptIsMarkedTransientSoClipboardHistoriesSkipIt() async {
@@ -55,15 +53,15 @@ final class DictationDeliveryTests: XCTestCase {
         XCTAssertTrue(transient)
     }
 
-    func testDoesNotRestoreOverSomethingCopiedAfterwards() async throws {
-        pasteboard.clearContents()
-        pasteboard.setString("old", forType: .string)
-        _ = await DictationTextInserter.deliver("dictated", pasteboard: pasteboard,
-                                                environment: environment(restoreAfter: .milliseconds(80)))
-        pasteboard.clearContents()
-        pasteboard.setString("copied meanwhile", forType: .string)
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(pasteboard.string(forType: .string), "copied meanwhile")
+    func testInterruptedDictationCopiesWithoutPressingPaste() async {
+        var presses = 0
+        let result = await DictationTextInserter.deliver(
+            "words captured before the interruption", paste: false, pasteboard: pasteboard,
+            environment: environment(pressed: { _ in presses += 1 })
+        )
+        XCTAssertEqual(result, .copied(.copyOnly))
+        XCTAssertEqual(presses, 0)
+        XCTAssertEqual(pasteboard.string(forType: .string), "words captured before the interruption")
     }
 
     func testWithoutAccessibilityTheTranscriptStaysOnTheClipboardAndNothingIsPressed() async {
@@ -85,15 +83,14 @@ final class DictationDeliveryTests: XCTestCase {
         XCTAssertEqual(result, .copied(.noTargetApp))
     }
 
-    func testIfThePasteKeysCannotBeCreatedTheTranscriptIsKept() async throws {
+    func testIfThePasteKeysCannotBeCreatedTheTranscriptIsKept() async {
         let result = await DictationTextInserter.deliver("dictated", pasteboard: pasteboard,
                                                          environment: environment(presses: false))
         XCTAssertEqual(result, .copied(.needsAccessibility))
-        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(pasteboard.string(forType: .string), "dictated")
     }
 
-    func testCancellingWhileModifiersSettleDoesNotPasteAndRestoresTheClipboard() async {
+    func testCancellingWhileModifiersSettleDoesNotPasteOrOverwriteTheClipboard() async {
         pasteboard.clearContents()
         pasteboard.setString("previous copy", forType: .string)
         var presses = 0

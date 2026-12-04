@@ -2,8 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 
-/// Puts dictated text where you were typing the way you would yourself: the transcript goes on the clipboard, ⌘V is
-/// pressed in the frontmost app, and your previous clipboard comes back.
+/// Leaves the transcript on the clipboard and presses ⌘V in the frontmost app when possible.
 ///
 /// Writing the focused field's selected text through Accessibility is deliberately not used: Chrome, Electron and most
 /// web fields answer "success" without inserting anything, so that reply can't be trusted. ⌘V behaves the same everywhere.
@@ -21,6 +20,8 @@ enum DictationTextInserter {
         case needsAccessibility
         /// No other app is in front, so there is nothing to paste into.
         case noTargetApp
+        /// Recording was interrupted; don't send keystrokes to whatever app is now in front.
+        case copyOnly
     }
 
     /// What the insertion depends on, so tests can run it without sending real key presses.
@@ -31,51 +32,34 @@ enum DictationTextInserter {
         var pressPaste: @MainActor () -> Bool
         /// Waits for the keys of the shortcut that ended the dictation (⌥D) to come up, so ⌥ isn't held during the paste.
         var settle: @MainActor () async -> Void
-        /// How long the transcript stays on the clipboard before the previous contents return.
-        var restoreAfter: Duration
 
         static let live = Environment(
             blocker: DictationTextInserter.liveBlocker,
             pressPaste: DictationTextInserter.pressCommandV,
-            settle: DictationTextInserter.waitForModifierRelease,
-            restoreAfter: .milliseconds(1_500)
+            settle: DictationTextInserter.waitForModifierRelease
         )
     }
 
-    static func deliver(_ text: String, pasteboard: NSPasteboard = .general,
+    static func deliver(_ text: String, paste: Bool = true, pasteboard: NSPasteboard = .general,
                         environment: Environment = .live) async -> Result {
         guard !Task.isCancelled else { return .cancelled }
-        let blocker = environment.blocker()
-        // Only a paste needs the old clipboard back; when we can't paste, the transcript stays for you to paste.
-        let previous = blocker == nil ? snapshot(of: pasteboard) : nil
-        writeTemporaryTranscript(text, to: pasteboard)
-        if let blocker { return .copied(blocker) }
+        guard paste else {
+            copy(text, to: pasteboard)
+            return .copied(.copyOnly)
+        }
+        if let blocker = environment.blocker() {
+            copy(text, to: pasteboard)
+            return .copied(blocker)
+        }
 
         let changeCount = pasteboard.changeCount
         await environment.settle()
-        guard !Task.isCancelled else {
-            if let previous, previous.restorable, pasteboard.changeCount == changeCount {
-                pasteboard.clearContents()
-                if !previous.items.isEmpty { pasteboard.writeObjects(previous.items) }
-            }
-            return .cancelled
-        }
-        // A copy while the modifiers settle must not turn into an unrelated paste.
-        guard pasteboard.changeCount == changeCount else { return .cancelled }
+        // Don't overwrite a copy made while the modifiers settle.
+        guard !Task.isCancelled, pasteboard.changeCount == changeCount else { return .cancelled }
+        copy(text, to: pasteboard)
         // The frontmost app can change while we wait.
         if let blocker = environment.blocker() { return .copied(blocker) }
         guard environment.pressPaste() else { return .copied(.needsAccessibility) }
-
-        if let previous, previous.restorable, !previous.items.isEmpty {
-            let delay = environment.restoreAfter
-            Task { @MainActor in
-                try? await Task.sleep(for: delay)
-                // Something else was copied in the meantime: leave that alone.
-                guard pasteboard.changeCount == changeCount else { return }
-                pasteboard.clearContents()
-                pasteboard.writeObjects(previous.items)
-            }
-        }
         return .pasted
     }
 
@@ -112,22 +96,7 @@ enum DictationTextInserter {
 
     // MARK: Clipboard
 
-    /// Copies the clipboard eagerly: its items become invalid after `clearContents()`.
-    private static func snapshot(of pasteboard: NSPasteboard) -> (items: [NSPasteboardItem], restorable: Bool) {
-        var items: [NSPasteboardItem] = []
-        var restorable = true
-        for item in pasteboard.pasteboardItems ?? [] {
-            let copy = NSPasteboardItem()
-            for type in item.types {
-                guard let data = item.data(forType: type) else { restorable = false; continue }
-                copy.setData(data, forType: type)
-            }
-            items.append(copy)
-        }
-        return (items, restorable)
-    }
-
-    private static func writeTemporaryTranscript(_ text: String, to pasteboard: NSPasteboard) {
+    static func copy(_ text: String, to pasteboard: NSPasteboard = .general) {
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
         // Keep dictated text out of clipboard history (this app's and other compliant managers').

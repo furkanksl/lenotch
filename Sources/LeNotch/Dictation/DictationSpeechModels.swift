@@ -160,9 +160,8 @@ final class DictationSpeechModels {
         }
     }
 
-    /// Feeds the samples heard since the last call and returns the text so far, or nil when there's nothing to show
-    /// yet. Nemotron's text is the transcription itself, so its errors end the run. Fluid's previews are only a
-    /// preview: if one fails the recording carries on, and the final text comes from the whole recording.
+    /// Returns the text so far, or nil when there's nothing to show. A failed Fluid preview falls back to the full
+    /// recording; if Nemotron streaming fails, the coordinator replays the recording when dictation stops.
     func stream(_ samples: [Float]) async throws -> String? {
         let generation = streamingGeneration
         try checkStreaming(generation)

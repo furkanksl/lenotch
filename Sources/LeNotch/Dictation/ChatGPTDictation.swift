@@ -45,14 +45,48 @@ enum ChatGPTDictation {
         return Connection(accountID: credentials.accountID, generation: generation)
     }
 
-    static func transcribe(_ samples: [Float], connection: Connection) async throws -> String {
-        let encoding = Task.detached(priority: .userInitiated) { try wav(samples) }
-        let audio = try await withTaskCancellationHandler {
-            try await encoding.value
-        } onCancel: {
-            encoding.cancel()
+    static func transcribe(_ samples: [Float], connection: Connection, onPartial: (String) -> Void) async throws -> String {
+        try await transcribeChunks(samples, onPartial: onPartial) { audio in
+            try await upload(audio, connection: connection)
+        }
+    }
+
+    /// Keep uploads within the existing request size without imposing that limit on the recording.
+    static func transcribeChunks(_ samples: [Float], onPartial: (String) -> Void,
+                                 upload: (Data) async throws -> String) async throws -> String {
+        guard !samples.isEmpty else { throw Failure.invalidAudio }
+        var text = ""
+        var start = 0
+        while start < samples.count {
+            try Task.checkCancellation()
+            let end = chunkEnd(in: samples, from: start)
+            let chunk = samples[start..<end]
+            start = end
+            let encoding = Task.detached(priority: .userInitiated) { try wav(chunk) }
+            let audio = try await withTaskCancellationHandler {
+                try await encoding.value
+            } onCancel: {
+                encoding.cancel()
+            }
+            try Task.checkCancellation()
+            let part: String
+            do {
+                part = try await upload(audio)
+            } catch Failure.emptyTranscript {
+                // A silent chunk is not a failed recording.
+                continue
+            }
+            try Task.checkCancellation()
+            if !text.isEmpty { text += " " }
+            text += part
+            onPartial(text)
         }
         try Task.checkCancellation()
+        guard !text.isEmpty else { throw Failure.emptyTranscript }
+        return text
+    }
+
+    private static func upload(_ audio: Data, connection: Connection) async throws -> String {
         for attempt in 0..<2 {
             try validate(connection)
             let auth = try await ChatGPTAccount.shared.validCredentials(forceRefresh: attempt > 0)
@@ -89,6 +123,28 @@ enum ChatGPTDictation {
     }
 
     nonisolated static let maxResponseBytes = 64 * 1024
+    private nonisolated static let maxUploadSamples = 90 * 16_000
+
+    /// Look for a quiet spot in the last two seconds of a full upload. No samples are skipped or repeated.
+    private nonisolated static func chunkEnd(in samples: [Float], from start: Int) -> Int {
+        let limit = start + maxUploadSamples
+        guard limit < samples.count else { return samples.count }
+        let window = 320 // 20 ms at 16 kHz
+        func energy(endingAt end: Int) -> Float {
+            samples[(end - window)..<end].reduce(0) { $0 + $1 * $1 }
+        }
+        var quietest = energy(endingAt: limit)
+        var end = limit
+        for candidate in stride(from: limit - window, to: limit - 2 * 16_000, by: -window) {
+            if quietest == 0 { break }
+            let level = energy(endingAt: candidate)
+            if level < quietest {
+                quietest = level
+                end = candidate - window / 2
+            }
+        }
+        return end
+    }
 
     nonisolated static func request(audio: Data, token: String, accountID: String) -> URLRequest {
         let boundary = "lenotch-\(UUID().uuidString)"
@@ -110,9 +166,11 @@ enum ChatGPTDictation {
 
     /// The shared recorder produces 16 kHz mono floats. Capted uploads 24 kHz, 16-bit PCM WAV.
     nonisolated static func wav(_ samples: [Float]) throws -> Data {
-        // The recording timer can fire just after 90 seconds; allow its final audio buffer.
-        guard !samples.isEmpty, samples.count <= 91 * 16_000 else { throw Failure.invalidAudio }
-        let samples = samples.prefix(90 * 16_000)
+        try wav(samples[...])
+    }
+
+    private nonisolated static func wav(_ samples: ArraySlice<Float>) throws -> Data {
+        guard !samples.isEmpty, samples.count <= maxUploadSamples else { throw Failure.invalidAudio }
         let count = samples.count * 3 / 2
         let byteCount = UInt32(count * 2)
         var data = Data(capacity: 44 + Int(byteCount))
@@ -136,8 +194,9 @@ enum ChatGPTDictation {
             if index.isMultiple(of: 4096) { try Task.checkCancellation() }
             let position = Double(index) * 2 / 3
             let lower = Int(position)
-            let first = samples[lower]
-            let next = samples[min(lower + 1, samples.count - 1)]
+            let sampleIndex = samples.startIndex + lower
+            let first = samples[sampleIndex]
+            let next = samples[min(sampleIndex + 1, samples.endIndex - 1)]
             guard first.isFinite, next.isFinite else { throw Failure.invalidAudio }
             let fraction = Float(position - Double(lower))
             let sample = min(1, max(-1, first)) * (1 - fraction) + min(1, max(-1, next)) * fraction
@@ -161,7 +220,7 @@ enum ChatGPTDictation {
 
         var errorDescription: String? {
             switch self {
-            case .invalidAudio: "Record between a moment and 90 seconds of audio, then try again."
+            case .invalidAudio: "Couldn't encode the recording. Try again."
             case .invalidResponse: "ChatGPT returned an invalid transcription response. Try again."
             case .oversizedResponse: "ChatGPT returned an oversized transcription. Try a shorter recording."
             case .emptyTranscript: "Didn't catch anything. Try again."

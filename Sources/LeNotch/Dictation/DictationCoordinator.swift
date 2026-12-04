@@ -36,9 +36,9 @@ final class DictationCoordinator {
         case problem(String)
 
         enum Note: Equatable {
-            /// The text went into the app you were typing in.
+            /// The text went into the app you were typing in and stays on the clipboard.
             case pasted
-            /// On the clipboard only: there was nothing to paste into.
+            /// On the clipboard only.
             case copied
             /// A model finished preparing.
             case ready
@@ -77,7 +77,7 @@ final class DictationCoordinator {
     private(set) var preparingCleanup = false
     /// The mic's loudness and the voice's four bands, for the bars; a new reading every `DictationAudioRecorder.meterInterval`.
     private(set) var meter = DictationMeter.silent
-    /// What the model has heard so far in this run (both models stream).
+    /// Live local recognition, or the completed ChatGPT chunks while processing.
     private(set) var liveText = "" { didSet { stateChanged() } }
     private(set) var lastTranscript: String?
     var shortcutUnavailable = false
@@ -123,13 +123,13 @@ final class DictationCoordinator {
         case tray
         case menu
     }
-    private var recordingTimer: Timer?
+    private var streamingTimer: Timer?
     private var streamTask: Task<Void, Never>?
     /// Core ML may finish a suspended inference after cancellation. Wait before resetting the reused models.
     private var cancelledWork: Task<Void, Never>?
     private var currentTask: Task<Void, Never>?
     private var session = 0
-    private var startedAt = Date()
+    private var needsStreamingReplay = false
     private let logger = Logger(subsystem: "LeNotch", category: "Dictation")
     @ObservationIgnored private var published = Display(indicator: nil, transcript: "")
     @ObservationIgnored private var lastStreamedAt = Date.distantPast
@@ -238,7 +238,8 @@ final class DictationCoordinator {
             else if phase == .preparing { cancel() }   // don't open the mic after Fn was released during warmup
         case .cancelled(let id):
             guard pushToTalkHold.end(id) else { return }
-            cancel()
+            if phase == .recording { finish(paste: false) }
+            else if phase == .preparing { cancel() }
         }
     }
 
@@ -258,8 +259,8 @@ final class DictationCoordinator {
     func cancel() {
         session += 1
         pushToTalkHold.clear()
-        recordingTimer?.invalidate()
-        recordingTimer = nil
+        streamingTimer?.invalidate()
+        streamingTimer = nil
         let previous = cancelledWork, pendingStream = streamTask, pendingRun = currentTask
         streamTask?.cancel()
         currentTask?.cancel()
@@ -285,8 +286,7 @@ final class DictationCoordinator {
 
     func copyLastTranscript() {
         guard let lastTranscript else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(lastTranscript, forType: .string)
+        DictationTextInserter.copy(lastTranscript)
         statusMessage = "Transcript copied · paste into your app"
         notice = .note(.copied)
         phase = .done
@@ -332,17 +332,22 @@ final class DictationCoordinator {
             guard id == session else { return }
             if provider == .local { try await speech.beginStreaming() }
             guard id == session else { return }
+            needsStreamingReplay = false
             lastStreamedAt = .distantPast
             try audio.start { [weak self] reading in self?.heard(reading) }
-            startedAt = Date()
             phase = .recording
             Analytics.shared.trackFeature(.dictation, action: "start", data: [
                 "provider": .string(provider == .local ? "local" : "chatgpt"),
                 "trigger": .string(runTrigger.rawValue),
             ])
             statusMessage = pushToTalkHold.id == nil ? "Finish from the shortcut or notch menu · Esc cancels" : "Release Fn to finish · Esc cancels"
-            recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.30, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.tickRecording() }
+            if provider == .local {
+                streamingTimer = Timer.scheduledTimer(withTimeInterval: 0.30, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, id == self.session else { return }
+                        self.pollStreaming()
+                    }
+                }
             }
         } catch {
             guard id == session else { return }
@@ -350,18 +355,9 @@ final class DictationCoordinator {
         }
     }
 
-    private func tickRecording() {
-        guard phase == .recording else { return }
-        if Date().timeIntervalSince(startedAt) >= 90 {
-            finish()
-        } else {
-            pollStreaming()
-        }
-    }
-
     /// Hands the model what the mic heard since last time; its text so far shows in the notch.
     private func pollStreaming() {
-        guard provider == .local, streamTask == nil else { return }
+        guard phase == .recording, streamTask == nil, !needsStreamingReplay else { return }
         // Nemotron streams on every tick; Fluid re-reads what it has heard, so it previews less often.
         if model == .fluidSpeechPro, Date().timeIntervalSince(lastStreamedAt) < Self.previewInterval { return }
         let samples = audio.readNewSamples()
@@ -372,29 +368,26 @@ final class DictationCoordinator {
             defer { if activeSession == session { streamTask = nil } }
             do {
                 let partial = try await speech.stream(samples)
-                if activeSession == session, phase == .recording, let partial, !partial.isEmpty { liveText = partial }
+                if activeSession == session, let partial, !partial.isEmpty { liveText = partial }
             } catch is CancellationError {
                 // Cancelled with the run.
             } catch {
-                if activeSession == session, phase == .recording {
-                    audio.cancel()
-                    recordingTimer?.invalidate()
-                    recordingTimer = nil
-                    fail(error.localizedDescription)
-                }
+                guard activeSession == session else { return }
+                needsStreamingReplay = true
+                logger.notice("Live recognition stopped; the recording continues: \(error.localizedDescription, privacy: .private)")
             }
         }
     }
 
-    private func finish() {
+    private func finish(paste: Bool = true) {
         pushToTalkHold.clear()
-        recordingTimer?.invalidate()
-        recordingTimer = nil
+        streamingTimer?.invalidate()
+        streamingTimer = nil
         let recording: (all: [Float], unread: [Float])
         do {
             recording = try audio.finish()
         } catch {
-            fail(error.localizedDescription)
+            recoverTranscript(error.localizedDescription)
             return
         }
         meter = .silent
@@ -411,9 +404,14 @@ final class DictationCoordinator {
                 var text: String
                 if provider == .chatGPT {
                     guard let chatGPTConnection else { throw ChatGPTAccountError.unavailable }
-                    text = try await ChatGPTDictation.transcribe(recording.all, connection: chatGPTConnection)
+                    text = try await ChatGPTDictation.transcribe(recording.all, connection: chatGPTConnection) { partial in
+                        if activeSession == session { liveText = partial }
+                    }
                 } else {
-                    text = try await speech.finishStreaming(unread: recording.unread, all: recording.all)
+                    if needsStreamingReplay { try await speech.beginStreaming() }
+                    text = try await speech.finishStreaming(
+                        unread: needsStreamingReplay ? recording.all : recording.unread, all: recording.all
+                    )
                 }
                 guard activeSession == session else { return }
                 logger.info("Recognized \(text.count, privacy: .public) characters")
@@ -429,11 +427,11 @@ final class DictationCoordinator {
                 }
                 guard activeSession == session else { return }
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    fail("Didn't catch anything. Try again.")
+                    recoverTranscript("Didn't catch anything. Try again.")
                     return
                 }
                 lastTranscript = text
-                let result = await DictationTextInserter.deliver(text)
+                let result = await DictationTextInserter.deliver(text, paste: paste)
                 guard activeSession == session else { return }
                 logger.info("Delivery: \(String(describing: result), privacy: .public)")
                 liveText = ""
@@ -448,7 +446,7 @@ final class DictationCoordinator {
                         "delivery": "pasted",
                     ])
                     // A beat of the check as the text lands, then the ears go back into the notch.
-                    statusMessage = "Pasted"
+                    statusMessage = "Pasted and copied to clipboard"
                     notice = .note(.pasted)
                     phase = .done
                     hideAfterDelay(0.9)
@@ -461,7 +459,7 @@ final class DictationCoordinator {
                     notice = .problem("Copied to the clipboard. Allow Accessibility in Setup to paste it for you.")
                     phase = .done
                     hideAfterDelay(5)
-                case .copied(.noTargetApp):
+                case .copied(.noTargetApp), .copied(.copyOnly):
                     Analytics.shared.trackFeature(.dictation, action: "complete", data: [
                         "provider": .string(provider == .local ? "local" : "chatgpt"),
                         "delivery": "copied",
@@ -474,9 +472,17 @@ final class DictationCoordinator {
             } catch {
                 guard activeSession == session else { return }
                 logger.error("Transcription failed: \(error.localizedDescription, privacy: .private)")
-                fail(error.localizedDescription)
+                recoverTranscript(error.localizedDescription)
             }
         }
+    }
+
+    private func recoverTranscript(_ message: String) {
+        let partial = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !partial.isEmpty else { return fail(message) }
+        lastTranscript = partial
+        DictationTextInserter.copy(partial)
+        fail("\(message) Copied the transcript so far.")
     }
 
     /// A run's failure is the notch's to say; a model that won't prepare from Setup says so in Setup.

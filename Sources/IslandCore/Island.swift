@@ -878,10 +878,10 @@ public struct Island: Equatable, Sendable {
         return g
     }
 
-    /// The activity that closes only by its buttons, the notch or a click outside (the ringing call).
+    /// Whether pointer departure should leave this card open.
     public var holdsOpen: Bool {
-        // The Ask conversation stays open while you use the screen (owner, 11-07): Esc, its × or its ball close it.
-        if opened && askOpen == nil && cardOwner == .agents(.ask) { return true }
+        // A fresh Ask has no conversation card yet and its input may not have focus.
+        if opened && (askOpen != nil || cardOwner == .agents(.ask)) { return true }
         if opened && mediaFocus && (cardOwner == .media || cardOwner == .media2) { return true }   // lyrics or a video: it stays until you close it
         guard let a = activity else { return false }
         return a.spec.opens && opened && cardOwner == .activity
