@@ -43,6 +43,50 @@ final class AskTests: XCTestCase {
                        "Claude does not depend on ChatGPT sign-in")
     }
 
+    func testAskComposersKeepLongDraftsClearOfTheSendButton() async throws {
+        _ = NSApplication.shared
+        let (d, _, _) = director()
+        let frame = FrameModel()
+        let panel = NotchPanel()
+        defer { panel.close(); d.stopAll() }
+
+        func layout<V: View>(_ view: V, card: CardSize) async -> NSHostingView<V> {
+            frame.cardHalfWidth = card.halfWidth
+            frame.cardHeight = card.height
+            frame.cardTop = 72
+            let host = NSHostingView(rootView: view)
+            panel.setContentSize(NotchContentView.size)
+            panel.contentView = host
+            for _ in 0..<6 {
+                await Task.yield()
+                host.layoutSubtreeIfNeeded()
+            }
+            return host
+        }
+
+        func check(_ host: NSView, buttonLeft: CGFloat) throws {
+            func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            let field = try XCTUnwrap(views(host).compactMap { $0 as? NSTextField }.first { $0.isEditable })
+            field.stringValue = String(repeating: "A long draft ", count: 40)
+            host.layoutSubtreeIfNeeded()
+            let textRight = field.convert(field.bounds, to: host).maxX
+            XCTAssertGreaterThanOrEqual(buttonLeft - textRight, 8,
+                                        "The native text field needs a gutter before the send control, even with a long draft")
+        }
+
+        d.openAsk(.claude)
+        let question = await layout(AskCardLayer(frame: frame, director: d, provider: .claude), card: Island.askCard)
+        // The send controls align to the right: card inset, capsule inset, then button width.
+        try check(question, buttonLeft: FrameModel.cx + Island.askCard.halfWidth - 18 - 5 - 30)
+
+        d.submitAsk("What should I do next?")
+        let session = try XCTUnwrap(d.agentShown(.ask))
+        d.askEvent(session.id, .done(error: nil))
+        let card = Island.agentsCard(session)
+        let followUp = await layout(AgentsCardLayer(frame: frame, director: d, provider: .ask), card: card)
+        try check(followUp, buttonLeft: FrameModel.cx + card.halfWidth - 18 - 3 - 26)
+    }
+
     // ASK2: Return makes a session (project Ask) and its chat card; the question goes to the chosen provider.
     func testASK2AQuestionBecomesASession() {
         let (d, _, _) = director()

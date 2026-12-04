@@ -125,6 +125,7 @@ struct AskCardLayer: View {
                     .onSubmit(submit)
                     .onExitCommand { director.closeAsk() }
                     .accessibilityLabel(placeholder)
+                    .clipped()
             }
             Button { primaryAction(for: p) } label: {
                 Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
@@ -136,6 +137,7 @@ struct AskCardLayer: View {
             .buttonStyle(PressScaleStyle(pressed: 0.85, hover: 1.06))
             .accessibilityLabel(p == .codex && !chatGPTReady ? "Connect ChatGPT account" : "Chat")
             .disabled(AskPrimaryAction.forProvider(p, status: chatGPT.status) == .wait)
+            .padding(.leading, 10)
         }
         .font(.system(size: 14))
         .padding(.leading, p == .codex ? 5 : 16).padding(.trailing, 5)

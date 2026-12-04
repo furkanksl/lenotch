@@ -554,6 +554,7 @@ struct AgentsCardLayer: View {
                     .onSubmit { send(s) }
                     .onExitCommand { if s.provider == .ask { director.closeAsk() } }
                     .accessibilityLabel("Reply to \(s.provider.name)")
+                    .clipped()
             }
             Button { send(s) } label: {
                 Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
@@ -564,6 +565,7 @@ struct AgentsCardLayer: View {
             }
             .buttonStyle(PressScaleStyle(pressed: 0.85, hover: 1.06))
             .accessibilityLabel("Send")
+            .padding(.leading, 10)
         }
         .font(.system(size: 13))
         .padding(.leading, 14).padding(.trailing, 3)
