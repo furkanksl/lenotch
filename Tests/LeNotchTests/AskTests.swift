@@ -478,6 +478,21 @@ final class AskTests: XCTestCase {
         XCTAssertFalse(d.island.opened)
     }
 
+    func testChatShortcutStaysOpenWhenMusicDisappearsDuringOpening() {
+        let (d, s, _) = director()
+        defer { d.stopAll() }
+        d.startMusic()
+        d.stopMusic()  // The surface delays removing the player while its content leaves.
+        XCTAssertTrue(d.island.mediaOn)
+
+        d.toggleToolShortcut(.chat)
+        XCTAssertEqual(d.island.askOpen, .codex)
+        s.advance(1)
+        XCTAssertFalse(d.island.mediaOn)
+        XCTAssertTrue(d.island.opened)
+        XCTAssertEqual(d.island.askOpen, .codex)
+    }
+
     // ASK10: the shortcut toggles Ask; it opens into the last conversation only within 10 minutes of its last message.
     func testASK10ToggleAndContinueWindow() {
         let (d, _, _) = director()

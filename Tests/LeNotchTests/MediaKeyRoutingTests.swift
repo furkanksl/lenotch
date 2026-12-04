@@ -21,19 +21,20 @@ final class MediaKeyRoutingTests: XCTestCase {
     }
 
     @MainActor
-    func testPlaybackRoutingWorksOffMainActor() async throws {
+    func testKeyRoutingWorksOffMainActor() async throws {
         let callbacks = CallbackCounts()
         let tap = HardwareKeyEventTap(onLevel: { _ in callbacks.recordLevel() }, onAsk: { callbacks.recordAsk() })
+        let input = try [mediaEvent(key: 0, state: 0, subtype: 3), keyboardEvent(key: 0, down: true, flags: .maskAlphaShift),
+                         mediaEvent(key: 16, state: 0x0A)].map { try XCTUnwrap($0.data) as Data }
         try await Task.detached {
             XCTAssertFalse(Thread.isMainThread, "The event callback must be safe away from the UI thread")
-            let synthetic = try XCTUnwrap(NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: [],
-                                                           timestamp: 0, windowNumber: 0, context: nil, subtype: 8,
-                                                           data1: (16 << 16) | (0x0A << 8), data2: -1))
-            let event = try XCTUnwrap(synthetic.cgEvent)
-            let before = try XCTUnwrap(event.data) as Data
-            let routed = try XCTUnwrap(tap.route(CGEventType(rawValue: 14)!, event: event)).takeUnretainedValue()
-            XCTAssertTrue(routed === event)
-            XCTAssertEqual(try XCTUnwrap(routed.data) as Data, before)
+            for data in input {
+                let event = try XCTUnwrap(CGEvent(withDataAllocator: nil, data: data as CFData))
+                let before = try XCTUnwrap(event.data) as Data
+                let routed = try XCTUnwrap(tap.route(event.type, event: event)).takeUnretainedValue()
+                XCTAssertTrue(routed === event)
+                XCTAssertEqual(try XCTUnwrap(routed.data) as Data, before)
+            }
         }.value
         XCTAssertEqual(callbacks.snapshot, .init())
     }

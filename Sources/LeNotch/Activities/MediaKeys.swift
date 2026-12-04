@@ -238,6 +238,11 @@ final class MediaKeyTap {
 ///
 /// Event routing and its key-up state are confined to the input thread. Lifecycle state is protected by `lifecycle`.
 final class HardwareKeyEventTap: @unchecked Sendable {
+    // CoreGraphics carries these NX_SYSDEFINED fields without exposing names for them in the SDK.
+    // NSEvent(cgEvent:) can enter main-thread-only input-source code and must not run in the tap.
+    private static let systemDefinedSubtype = CGEventField(rawValue: 83)!
+    private static let systemDefinedData1 = CGEventField(rawValue: 149)!
+
     private let onLevel: @Sendable (MediaKeyTap.HUDLevel) -> Void
     private let onAsk: (@Sendable () -> Void)?
     private let onFn: (@Sendable (FnPushToTalk.Action) -> Void)?
@@ -369,10 +374,13 @@ final class HardwareKeyEventTap: @unchecked Sendable {
         }
         // An allowlist: play/pause (16), next/previous and every other system key belong to macOS. No media command
         // is forwarded or synthesized here, so a passed-through key cannot also cause a duplicate playback toggle.
-        guard type.rawValue == 14, let ns = NSEvent(cgEvent: event),
-              let (key, down) = MediaKeyTap.decode(subtype: ns.subtype.rawValue, data1: ns.data1)
+        // Other subtypes (including Caps Lock state changes) may not carry a compound data1 field at all.
+        guard type.rawValue == 14, event.type == type,
+              event.getIntegerValueField(Self.systemDefinedSubtype) == 8,
+              let (key, down) = MediaKeyTap.decode(
+                subtype: 8, data1: Int(event.getIntegerValueField(Self.systemDefinedData1)))
         else { return false }
-        let fine = ns.modifierFlags.contains(.option) && ns.modifierFlags.contains(.shift)
+        let fine = event.flags.contains(.maskAlternate) && event.flags.contains(.maskShift)
         switch key {
         case .soundUp, .soundDown, .mute:
             guard let current = SystemVolume.level else { return false }

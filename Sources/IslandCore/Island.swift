@@ -327,8 +327,9 @@ public struct Island: Equatable, Sendable {
             guard mediaOn else { break }
             mediaOn = false
             mediaHidden = false
-            // Stopping a song must not dismiss a script the user is currently reading.
-            if !trayOpen && !(opened && instance(cardOwner)?.id == .prompter) {
+            // A delayed player stop must not dismiss Ask or a script the user is reading.
+            let keepsCard = opened && (askOpen != nil || cardOwner == .agents(.ask) || instance(cardOwner)?.id == .prompter)
+            if !trayOpen && !keepsCard {
                 hovered = false
                 opened = false
                 hud = nil                  // an alert in flight must not reopen the island
