@@ -51,6 +51,8 @@ private struct TrayPages: View {
                     TodoPage(tray: tray, director: director, store: director.todos)
                 case .notes:
                     NotesPage(tray: tray, director: director, store: director.notes)
+                case .assistant:
+                    AssistantPage(tray: tray, director: director, coordinator: director.assistant)
                 case .notifications:
                     if !director.notificationInbox.expanded, let notice = director.notificationInbox.selected {
                         VStack(spacing: 8) {
@@ -134,6 +136,12 @@ private struct TrayGrid: View {
         case .notes:
             Tool(icon: tool.icon, label: tool.menuLabel) { tray.go(.notes) }
                 .help(shortcutHelp("Your notes", target: .notes))
+        case .assistant:
+            let count = director.assistant.badgeCount
+            Tool(icon: tool.icon, label: tool.menuLabel,
+                 tint: director.assistant.speech.isActive ? IslandColor.cyan : nil,
+                 badge: count == 0 ? nil : min(count, 99)) { tray.go(.assistant) }
+                .help(shortcutHelp("Personal Assistant", target: .assistant))
         case .notifications:
             Tool(icon: tool.icon, label: tool.menuLabel,
                  badge: director.notificationInbox.items.isEmpty ? nil : director.notificationInbox.items.count) {

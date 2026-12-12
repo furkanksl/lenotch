@@ -27,6 +27,8 @@ enum IslandColor {
     static let blue = Color(hex: "#0A84FF")
     static let indigo = Color(hex: "#7D7AFF")
     static let cyan = Color(hex: "#64D2FF")
+    /// LeNotch's own orange: the app icon's and Setup's accent.
+    static let brand = Color(hex: "#FB9049")
     static let secondary = Color.white.opacity(0.55)
     static let dim = Color.white.opacity(0.5)
 }
@@ -176,6 +178,8 @@ struct ActivityEars: View {
                 LockEars(id: instance.id, side: side, unlocking: director.lockTouched)
             case (.notice, _):
                 NoticeEar(notice: director.notice(for: instance), side: side)
+            case (.assistantReminder, _):
+                AssistantReminderEar(reminder: director.assistantReminder(for: instance), side: side)
             }
         }
         .foregroundStyle(.white)
@@ -208,6 +212,10 @@ struct ActivityGlyph: View {
         case .chess, .agentLimit, .agentBack: SessionAlertGlyph(instance: instance, director: director)
         case .lockScreen, .unlocked: Image(systemName: instance.id == .unlocked ? "lock.open.fill" : "lock.fill").font(.system(size: 12, weight: .semibold))
         case .notice: NoticeIcon(app: director.notice(for: instance).app, size: 20)
+        case .assistantReminder:
+            Image(systemName: "bell.badge.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(IslandColor.cyan)
         }
     }
 }
@@ -244,6 +252,32 @@ struct ActivityCard: View {
         case .chess, .agentLimit, .agentBack: SessionAlertCard(instance: instance, director: director)
         case .lockScreen, .unlocked: EmptyView()   // ears only
         case .notice: NoticeCard(notice: director.notice(for: instance), director: director)
+        case .assistantReminder:
+            let rem = director.assistantReminder(for: instance)
+            AssistantReminderActivityCard(
+                reminder: rem,
+                linkedEntityNames: director.assistant.activeAlertEntityNames,
+                onDone: {
+                    if let rem { director.assistant.completeReminder(rem.id) }
+                    director.end(serial: instance.serial)
+                },
+                onSnooze15m: {
+                    if let rem { director.assistant.snoozeReminder(rem.id, minutes: 15) }
+                    director.end(serial: instance.serial)
+                },
+                onSnooze1h: {
+                    if let rem { director.assistant.snoozeReminder(rem.id, minutes: 60) }
+                    director.end(serial: instance.serial)
+                },
+                onOpenInAssistant: {
+                    if let rem {
+                        director.assistant.openFiredReminderInAssistant(rem)
+                    } else {
+                        director.end(serial: instance.serial)
+                        director.showTool(.assistant, source: "reminder")
+                    }
+                }
+            )
         }
     }
 

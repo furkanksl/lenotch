@@ -244,6 +244,10 @@ final class DictationCoordinator {
     }
 
     private func beginRun() {
+        // Mutual exclusion: if Personal Assistant is holding the mic, cancel it cleanly before opening global Dictation.
+        if AssistantCoordinator.shared?.speech.isActive == true {
+            AssistantCoordinator.shared?.speech.cancel()
+        }
         session += 1
         let id = session
         lastTranscript = nil

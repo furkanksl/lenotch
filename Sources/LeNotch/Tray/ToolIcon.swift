@@ -6,7 +6,7 @@
 import SwiftUI
 
 enum ToolIcon: CaseIterable {
-    case ask, dictation, timer, prompter, today, launcher, clipboard, shelf, shortcuts, usage, system, todo, notes, inbox
+    case ask, dictation, timer, prompter, today, launcher, clipboard, shelf, shortcuts, usage, system, todo, notes, assistant, inbox
 }
 
 struct ToolIconView: View {
@@ -362,6 +362,21 @@ struct ToolIconShape: Shape {
             path.curve(16, 9, 14, 8.5, 14.5, 9); path.line(21, 9)
             path.move(7, 13); path.line(17, 13)
             path.move(7, 17); path.line(14, 17)
+
+        case .assistant: // Rounded voice-first assistant bubble with 3-bar pulse inside on the 24-point grid.
+            path.move(12, 3)
+            path.curve(17.2, 3, 21, 6.4, 21, 11)
+            path.curve(21, 15.6, 17.2, 19, 12, 19)
+            path.line(9.4, 19)
+            path.line(5.2, 21.4)
+            path.curve(4.6, 21.75, 3.9, 21.25, 4.05, 20.55)
+            path.line(4.8, 17.1)
+            path.curve(3.6, 15.5, 3, 13.4, 3, 11)
+            path.curve(3, 6.4, 6.8, 3, 12, 3)
+            path.closeSubpath()
+            path.move(8.5, 9.5); path.line(8.5, 12.5)
+            path.move(12, 7.5); path.line(12, 14.5)
+            path.move(15.5, 9.5); path.line(15.5, 12.5)
 
         case .inbox: // Notification01Icon.js
             path.move(15.5, 18)

@@ -52,6 +52,7 @@ final class NotesStore {
     @ObservationIgnored private var hasUnsupportedFormat = false
     @ObservationIgnored private var needsRecoveryBackup = false
     @ObservationIgnored private var recoveryNotice: String?
+    @ObservationIgnored private var changeObservers: [UUID: () -> Void] = [:]
 
     private struct SavedVersion: Decodable {
         var version: Int
@@ -98,12 +99,60 @@ final class NotesStore {
     }
 
     @discardableResult
+    func addObserver(_ handler: @escaping () -> Void) -> UUID {
+        let token = UUID()
+        changeObservers[token] = handler
+        return token
+    }
+
+    func removeObserver(_ token: UUID) {
+        changeObservers.removeValue(forKey: token)
+    }
+
+    private func notifyObservers() {
+        for observer in changeObservers.values { observer() }
+    }
+
+    @discardableResult
     func addNote(now: Date = Date()) -> UUID {
         let note = NoteItem(createdAt: now)
         notes.append(note)
         selectedID = note.id
         save()
         return note.id
+    }
+
+    /// Creates a note with title and body in a single atomic write (used by Assistant commits).
+    @discardableResult
+    func createNote(title: String, body: String, now: Date = Date(), select: Bool = false) -> UUID {
+        let cleanTitle = String(title.components(separatedBy: .newlines).joined(separator: " ").prefix(Self.titleLimit))
+        let cleanBody = String(body.prefix(Self.bodyLimit))
+        let note = NoteItem(title: cleanTitle, body: cleanBody, createdAt: now, updatedAt: now)
+        notes.append(note)
+        if select { selectedID = note.id }
+        save()
+        return note.id
+    }
+
+    /// Appends text to an existing note in a single atomic write. Returns previous body for undo rollback.
+    @discardableResult
+    func appendBody(_ id: UUID, text: String, now: Date = Date()) -> String? {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return nil }
+        let previous = notes[index].body
+        let separator = previous.isEmpty || previous.hasSuffix("\n") ? "" : "\n\n"
+        let updated = String((previous + separator + text).prefix(Self.bodyLimit))
+        notes[index].body = updated
+        notes[index].updatedAt = now
+        save()
+        return previous
+    }
+
+    /// Restores or removes a note directly during an Assistant undo rollback without clobbering Notes' own undo banner.
+    func removeNoteDirectly(_ id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        notes.remove(at: index)
+        if selectedID == id { selectedID = nil }
+        save()
     }
 
     func select(_ id: UUID?) {
@@ -189,6 +238,7 @@ final class NotesStore {
     }
 
     private func save() {
+        notifyObservers()
         guard let storageURL, !hasUnsupportedFormat else { return }
         do {
             let directory = storageURL.deletingLastPathComponent()

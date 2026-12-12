@@ -16,7 +16,7 @@ final class ToolMenuOrderTests: XCTestCase {
     private var suites: [String] = []
     private let canonical: [TrayTool] = [
         .chat, .dictation, .prompter, .today, .launcher, .clipboard, .shelf,
-        .shortcuts, .usage, .system, .todo, .notes, .notifications,
+        .shortcuts, .usage, .system, .todo, .notes, .assistant, .notifications,
     ]
 
     override func tearDown() {
@@ -36,9 +36,9 @@ final class ToolMenuOrderTests: XCTestCase {
         let model = ToolMenuModel(defaults: store)
 
         XCTAssertEqual(model.orderedTools, canonical)
-        XCTAssertEqual(Set(model.orderedTools).count, 13)
+        XCTAssertEqual(Set(model.orderedTools).count, 14)
         XCTAssertEqual(model.visible, canonical.filter { $0 != .usage && $0 != .notifications })
-        XCTAssertEqual(model.visible.count, 11)
+        XCTAssertEqual(model.visible.count, 12)
         XCTAssertFalse(model.hasCustomOrder)
         XCTAssertTrue(model.choices.isEmpty)
         XCTAssertNil(store.object(forKey: ToolMenuModel.orderStorageKey))
@@ -61,12 +61,12 @@ final class ToolMenuOrderTests: XCTestCase {
             let restored = ToolMenuModel(defaults: store)
             XCTAssertEqual(restored.orderedTools, expected)
             XCTAssertEqual(restored.hasCustomOrder, step != canonical.count)
-            XCTAssertEqual(Set(restored.orderedTools).count, 13)
-            XCTAssertEqual(restored.visible.count, 11)
+            XCTAssertEqual(Set(restored.orderedTools).count, 14)
+            XCTAssertEqual(restored.visible.count, 12)
             XCTAssertFalse(restored.isEnabled(.usage))
             XCTAssertFalse(restored.isEnabled(.notifications))
         }
-        XCTAssertEqual(store.writtenKeys, Array(repeating: ToolMenuModel.orderStorageKey, count: 13))
+        XCTAssertEqual(store.writtenKeys, Array(repeating: ToolMenuModel.orderStorageKey, count: 14))
         XCTAssertNil(store.object(forKey: ToolMenuModel.storageKey))
     }
 
@@ -80,7 +80,7 @@ final class ToolMenuOrderTests: XCTestCase {
         let prefix: [TrayTool] = [.notes, .chat, .notifications]
         XCTAssertEqual(model.orderedTools, prefix + canonical.filter { !prefix.contains($0) })
         XCTAssertEqual(Set(model.orderedTools), Set(canonical))
-        XCTAssertEqual(model.orderedTools.count, 13)
+        XCTAssertEqual(model.orderedTools.count, 14)
         XCTAssertTrue(model.hasCustomOrder)
         XCTAssertEqual(store.stringArray(forKey: ToolMenuModel.orderStorageKey), saved,
                        "Loading must not overwrite a preference a newer version may have saved")
@@ -120,7 +120,7 @@ final class ToolMenuOrderTests: XCTestCase {
         model.move(.notifications, before: .chat)
         XCTAssertEqual(model.orderedTools, [.notifications] + canonical.filter { $0 != .notifications })
 
-        model.move(.notifications, after: .notes)
+        model.move(.notifications, after: .assistant)
         XCTAssertEqual(model.orderedTools, canonical)
 
         model.move(.chat, after: .notifications)
@@ -165,12 +165,12 @@ final class ToolMenuOrderTests: XCTestCase {
             model.move(tool, by: 0)
         }
         model.move(.chat, before: .dictation)
-        model.move(.notifications, after: .notes)
+        model.move(.notifications, after: .assistant)
         model.move(.shelf, after: .clipboard)
         model.move(.chat, by: -1)
         model.move(.notifications, by: 1)
-        model.move(.chat, by: -13)
-        model.move(.notes, by: 13)
+        model.move(.chat, by: -14)
+        model.move(.notes, by: 14)
         model.move(.chat, by: Int.min)
         model.move(.notes, by: Int.max)
         model.move(.notes, by: Int.min)
@@ -231,7 +231,7 @@ final class ToolMenuOrderTests: XCTestCase {
         XCTAssertEqual(model.rows, [
             [.notifications, .notes, .chat, .dictation, .prompter],
             [.today, .launcher, .clipboard, .shelf, .shortcuts],
-            [.usage, .system, .todo],
+            [.usage, .system, .todo, .assistant],
         ])
         XCTAssertEqual(model.rows.flatMap { $0 }, model.visible)
         XCTAssertEqual(model.cardHeight, 237)
@@ -302,6 +302,6 @@ final class ToolMenuOrderTests: XCTestCase {
         model.move(.notes, after: .chat)
         XCTAssertEqual(store.writtenKeys, [ToolMenuModel.orderStorageKey])
         XCTAssertEqual(store.stringArray(forKey: ToolMenuModel.orderStorageKey), model.orderedTools.map(\.rawValue))
-        XCTAssertEqual(model.orderedTools.count, 13)
+        XCTAssertEqual(model.orderedTools.count, 14)
     }
 }
