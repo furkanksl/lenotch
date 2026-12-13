@@ -126,6 +126,9 @@ struct AssistantToolExecutionResult: Sendable {
     let summary: String
     let emittedBlocks: [AssistantUIBlock]
     let emittedSources: [AssistantWebSource]
+    /// The accurate one-line confirmation for a change put on an approval card, for when the model's
+    /// own reply gets it wrong ("Done!" before anything was approved).
+    let confirmation: String?
 
     init(
         toolCallID: String,
@@ -133,7 +136,8 @@ struct AssistantToolExecutionResult: Sendable {
         outputJSON: String,
         summary: String,
         emittedBlocks: [AssistantUIBlock] = [],
-        emittedSources: [AssistantWebSource] = []
+        emittedSources: [AssistantWebSource] = [],
+        confirmation: String? = nil
     ) {
         self.toolCallID = toolCallID
         self.toolName = toolName
@@ -141,6 +145,7 @@ struct AssistantToolExecutionResult: Sendable {
         self.summary = summary
         self.emittedBlocks = emittedBlocks
         self.emittedSources = emittedSources
+        self.confirmation = confirmation
     }
 }
 
@@ -156,18 +161,24 @@ struct AssistantMessage: Equatable, Sendable {
     var text: String
     var toolCallID: String?
     var toolName: String?
+    /// The message as it will appear in saved history, when `text` carries more for the model
+    /// (per-turn context, attachments). Lets a provider recognise this turn in later history.
+    var historyText: String?
 
-    init(role: AssistantMessageRole, text: String, toolCallID: String? = nil, toolName: String? = nil) {
+    init(role: AssistantMessageRole, text: String, toolCallID: String? = nil, toolName: String? = nil, historyText: String? = nil) {
         self.role = role
         self.text = text
         self.toolCallID = toolCallID
         self.toolName = toolName
+        self.historyText = historyText
     }
 }
 
 enum AssistantStreamEvent: Sendable {
     case status(String)
     case textDelta(String)
+    /// Replaces everything streamed so far, e.g. when text turned out to be a tool call written as prose.
+    case replaceText(String)
     case toolStarted(name: String, label: String)
     case toolFinished(name: String, summary: String)
     case uiBlock(AssistantUIBlock)

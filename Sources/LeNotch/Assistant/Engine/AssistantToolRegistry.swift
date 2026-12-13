@@ -22,6 +22,10 @@ final class AssistantToolRegistry {
     }
 
     private let env: Environment
+    /// The batch each turn's changes join, so one turn shows one approval card.
+    private var turnBatchIDs: [String: String] = [:]
+    /// The open to-dos the local model last listed, in order, so "number four" stays what the user saw.
+    private var lastListedTodoIDs: [UUID] = []
 
     init(environment: Environment) {
         self.env = environment
@@ -29,7 +33,8 @@ final class AssistantToolRegistry {
 
     // MARK: - Schemas
 
-    func toolDefinitions(includeLocalWebSearch: Bool) -> [AssistantToolDefinition] {
+    func toolDefinitions(profile: AssistantToolProfile = .full, includeLocalWebSearch: Bool) -> [AssistantToolDefinition] {
+        if profile == .compact { return compactToolDefinitions(includeWeb: includeLocalWebSearch) }
         var tools: [AssistantToolDefinition] = [
             AssistantToolDefinition(
                 name: "search_memory",
@@ -231,11 +236,81 @@ final class AssistantToolRegistry {
         return tools
     }
 
+    static let compactToolNames = [
+        "get_my_day", "find", "list", "read_note", "remind", "add_todo", "complete_todo",
+        "remember", "add_note", "append_to_note", "mac_action", "mac_status",
+    ]
+
+    /// The local model's tools: few, single-purpose, with one-line descriptions. Small models pick the
+    /// right tool and fill its arguments far more reliably from `remind(what, when)` than from one
+    /// polymorphic `stage_proposals` with an action enum and a dozen optional fields.
+    private func compactToolDefinitions(includeWeb: Bool) -> [AssistantToolDefinition] {
+        func string(_ description: String) -> AssistantJSONValue {
+            .object(["type": .string("string"), "description": .string(description)])
+        }
+        func tool(_ name: String, _ description: String, _ properties: [String: AssistantJSONValue] = [:], required: [String] = []) -> AssistantToolDefinition {
+            var parameters: [String: AssistantJSONValue] = ["type": .string("object"), "properties": .object(properties)]
+            if !required.isEmpty { parameters["required"] = .array(required.map { .string($0) }) }
+            return AssistantToolDefinition(name: name, description: description, parameters: parameters)
+        }
+
+        var tools = [
+            tool("get_my_day", "Get the user's day: calendar, reminders due and open to-dos. Use for any question about their day or schedule."),
+            tool("find", "Search the user's notes, to-dos, reminders, memories, projects and people.",
+                 ["query": string("What to look for")], required: ["query"]),
+            tool("list", "List the user's reminders, to-dos, notes or projects.",
+                 ["kind": .object([
+                     "type": .string("string"),
+                     "enum": .array(["reminders", "todos", "notes", "projects"].map { .string($0) }),
+                 ])], required: ["kind"]),
+            tool("read_note", "Read the full text of a note.", ["note": string("The note's title")], required: ["note"]),
+            tool("remind", "Set a reminder (the user approves it).", [
+                "what": string("What the reminder is for"),
+                "when": string("Exact local time as ISO-8601 with offset"),
+                "repeat": .object([
+                    "type": .string("string"),
+                    "description": .string("Only if they asked for it to repeat"),
+                    "enum": .array(["daily", "weekdays", "weekly", "monthly"].map { .string($0) }),
+                ]),
+            ], required: ["what", "when"]),
+            tool("add_todo", "Add a to-do (the user approves it).",
+                 ["task": string("The to-do"), "list": string("Only if they named a list")], required: ["task"]),
+            tool("complete_todo", "Check off existing to-dos (the user approves).",
+                 ["task": string("The to-do's title, or its number(s) from the list, like \"4, 5\"")], required: ["task"]),
+            tool("remember", "Remember a fact, preference or decision about the user (the user approves it).",
+                 ["fact": string("The fact, written about the user, e.g. \"Prefers oat milk\""), "about": string("Only a project or person they already have")], required: ["fact"]),
+            tool("add_note", "Write a new note (the user approves it).",
+                 ["title": string("Note title"), "text": string("Note text")], required: ["title", "text"]),
+            tool("append_to_note", "Add text to an existing note (the user approves it).",
+                 ["note": string("The note's title"), "text": string("Text to add")], required: ["note", "text"]),
+            tool("mac_action", "Do something on the Mac after the user confirms: open a website or app, copy text, start a timer, run a Shortcut.", [
+                "kind": .object([
+                    "type": .string("string"),
+                    "enum": .array(["open_url", "open_app", "copy_to_clipboard", "start_notch_timer", "run_shortcut"].map { .string($0) }),
+                ]),
+                "target": string("URL, app name, text to copy, timer minutes or Shortcut name"),
+            ], required: ["kind", "target"]),
+            tool("mac_status", "Check the Mac's battery, CPU, memory and storage."),
+        ]
+        if includeWeb {
+            if env.preferences.allowLocalWebSearch {
+                tools.append(tool("web_search", "Search the web.", ["query": string("Search query")], required: ["query"]))
+            }
+            if env.preferences.allowLocalWebFetch {
+                tools.append(tool("web_fetch", "Read a public web page.", ["url": string("http(s) URL")], required: ["url"]))
+            }
+        }
+        return tools
+    }
+
     // MARK: - Tool Execution
 
     func execute(_ call: AssistantToolCall, turnID: String?, rawUserInput: String) async -> AssistantToolExecutionResult {
         let args = call.parsedArguments()
         do {
+            if let compact = try await runCompactTool(call: call, args: args, turnID: turnID, rawUserInput: rawUserInput) {
+                return compact
+            }
             switch call.name {
             case "search_memory":
                 return try await runSearchMemory(call: call, args: args)
@@ -663,22 +738,99 @@ final class AssistantToolRegistry {
     ) async throws -> AssistantToolExecutionResult {
         let summary = (args["batch_summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawList = args["proposals"] as? [[String: Any]] ?? []
+        let outcome = try await stage(rawList: rawList, summary: summary, turnID: turnID, rawUserInput: rawUserInput)
+
+        guard let batchID = outcome.batchID else {
+            if !outcome.unresolved.isEmpty {
+                return AssistantToolExecutionResult(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    outputJSON: encodeObject([
+                        "staged": 0,
+                        "error": "Couldn't find the existing item for: \(outcome.unresolved.map(\.title).joined(separator: "; ")).",
+                        "candidates": unresolvedCandidates(outcome.unresolved).map { ["id": $0.id.uuidString, "title": $0.title] },
+                        "note": "Pick the matching item and stage again with its id (target_todo_id / target_note_id), or ask the user which one they mean.",
+                    ]),
+                    summary: "Couldn't find that item"
+                )
+            }
+            if outcome.skipped > 0 {
+                return AssistantToolExecutionResult(
+                    toolCallID: call.id,
+                    toolName: call.name,
+                    outputJSON: encodeObject([
+                        "staged": 0,
+                        "note": "These changes are already waiting for the user's approval. Don't stage them again; just tell the user they're ready to approve.",
+                    ]),
+                    summary: "Skipped a duplicate change"
+                )
+            }
+            return AssistantToolExecutionResult(
+                toolCallID: call.id,
+                toolName: call.name,
+                outputJSON: encodeObject(["staged": 0, "error": "No valid proposals provided"]),
+                summary: "No valid proposals to stage"
+            )
+        }
+
+        var out: [String: Any] = [
+            "staged": outcome.staged.count,
+            "shown_to_user": "The user now sees an approval card listing these changes; nothing is saved until they approve. "
+                + "Reply in one short sentence. Don't restate the changes, and never mention IDs, batches or statuses.",
+        ]
+        if !outcome.unresolved.isEmpty {
+            out["not_found"] = outcome.unresolved.map(\.title)
+            out["candidates"] = unresolvedCandidates(outcome.unresolved).map { ["id": $0.id.uuidString, "title": $0.title] }
+        }
+        return AssistantToolExecutionResult(
+            toolCallID: call.id,
+            toolName: call.name,
+            outputJSON: encodeObject(out),
+            summary: Self.preparedSummary(outcome.staged.count),
+            emittedBlocks: [.proposalBatch(id: "batch-\(batchID)", batchID: batchID)]
+        )
+    }
+
+    struct StageOutcome {
+        struct Unresolved {
+            let action: ProposalActionType
+            let title: String
+        }
+
+        var batchID: String?
+        var staged: [AssistantProposal] = []
+        var skipped = 0
+        var unresolved: [Unresolved] = []
+    }
+
+    /// Turns raw proposal dictionaries into one pending batch. Every change staged during a turn joins
+    /// that turn's batch, so the user gets a single approval card however the model split its calls.
+    func stage(
+        rawList: [[String: Any]],
+        summary: String?,
+        turnID: String?,
+        rawUserInput: String
+    ) async throws -> StageOutcome {
         let timestamp = env.now()
-        let batchID = UUID().uuidString
+        let batchID = turnID.flatMap { turnBatchIDs[$0] } ?? UUID().uuidString
+        var outcome = StageOutcome()
 
         // Small models sometimes stage the same change twice in one answer, or again while it's still
         // waiting. Anything already waiting, or already staged this turn, is skipped.
         var seen = Set<String>()
-        if let waiting = try? await env.store.listPendingProposals() {
-            seen.formUnion(waiting.map { Self.proposalKey($0.actionType, $0.title) })
+        // To-dos already waiting to be checked off: a repeat names the next identical one, not the same.
+        var claimedTodoIDs = Set<String>()
+        var known: [AssistantProposal] = (try? await env.store.listPendingProposals()) ?? []
+        if let turnID, let earlier = try? await env.store.proposals(forTurn: turnID) { known += earlier }
+        for proposal in known {
+            if proposal.actionType == .completeTodo, let target = proposal.payload.targetTodoID {
+                claimedTodoIDs.insert(target)
+                seen.insert(Self.proposalKey(.completeTodo, target))
+            } else {
+                seen.insert(Self.proposalKey(proposal.actionType, proposal.title))
+            }
         }
-        if let turnID, let earlier = try? await env.store.proposals(forTurn: turnID) {
-            seen.formUnion(earlier.map { Self.proposalKey($0.actionType, $0.title) })
-        }
-        var skipped = 0
-        var unresolved: [String] = []
 
-        var proposals: [AssistantProposal] = []
         for item in rawList {
             guard let actionRaw = item["action_type"] as? String,
                   let actionType = ProposalActionType(rawValue: actionRaw) else { continue }
@@ -693,16 +845,28 @@ final class AssistantToolRegistry {
                     ? env.todoStore.resolverCandidates
                     : env.notesStore.resolverCandidates
                 let rawID = item[actionType == .completeTodo ? "target_todo_id" : "target_note_id"] as? String
-                guard let target = AssistantTargetResolver.resolve(rawID: rawID, hint: title, in: candidates) else {
-                    unresolved.append(title)
+                // Models copy the list label from a listing ("… — Miguel list", "… (Miguel)").
+                let hint = Self.strippingListLabel(title, lists: env.todoStore.lists.map(\.title))
+                let unclaimed = actionType == .completeTodo
+                    ? candidates.filter { !claimedTodoIDs.contains($0.id.uuidString) }
+                    : candidates
+                guard let target = AssistantTargetResolver.resolve(rawID: rawID, hint: hint, in: unclaimed)
+                    ?? AssistantTargetResolver.resolve(rawID: rawID, hint: hint, in: candidates) else {
+                    outcome.unresolved.append(.init(action: actionType, title: title))
                     continue
                 }
                 resolvedTargetID = target.id.uuidString
-                if actionType == .completeTodo { title = target.title }
+                if actionType == .completeTodo {
+                    title = target.title
+                    claimedTodoIDs.insert(target.id.uuidString)
+                }
             }
 
-            guard seen.insert(Self.proposalKey(actionType, title)).inserted else {
-                skipped += 1
+            let dedupeKey = actionType == .completeTodo
+                ? Self.proposalKey(actionType, resolvedTargetID ?? title)
+                : Self.proposalKey(actionType, title)
+            guard seen.insert(dedupeKey).inserted else {
+                outcome.skipped += 1
                 continue
             }
 
@@ -747,7 +911,7 @@ final class AssistantToolRegistry {
                 preview = body ?? payload.summary ?? ""
             }
 
-            proposals.append(AssistantProposal(
+            outcome.staged.append(AssistantProposal(
                 batchID: batchID,
                 actionType: actionType,
                 title: title,
@@ -759,70 +923,36 @@ final class AssistantToolRegistry {
             ))
         }
 
-        guard !proposals.isEmpty else {
-            if !unresolved.isEmpty {
-                return AssistantToolExecutionResult(
-                    toolCallID: call.id,
-                    toolName: call.name,
-                    outputJSON: encodeObject([
-                        "staged": 0,
-                        "error": "Couldn't find the existing item for: \(unresolved.joined(separator: "; ")).",
-                        "open_todos": env.todoStore.resolverCandidates.prefix(40).map { ["id": $0.id.uuidString, "title": $0.title] },
-                        "note": "Pick the matching item and stage again with its id (target_todo_id / target_note_id), or ask the user which one they mean.",
-                    ]),
-                    summary: "Couldn't find that item"
-                )
-            }
-            if skipped > 0 {
-                return AssistantToolExecutionResult(
-                    toolCallID: call.id,
-                    toolName: call.name,
-                    outputJSON: encodeObject([
-                        "staged": 0,
-                        "status": "already_staged",
-                        "note": "These changes are already waiting for the user's approval. Don't stage them again.",
-                    ]),
-                    summary: "Skipped a duplicate change"
-                )
-            }
-            return AssistantToolExecutionResult(
-                toolCallID: call.id,
-                toolName: call.name,
-                outputJSON: encodeObject(["staged": 0, "error": "No valid proposals provided"]),
-                summary: "No valid proposals to stage"
-            )
-        }
+        guard !outcome.staged.isEmpty else { return outcome }
 
+        let joining = turnID.flatMap { turnBatchIDs[$0] } != nil
+        let total = outcome.staged.count + (joining ? ((try? await env.store.proposals(inBatch: batchID).count) ?? 0) : 0)
         let batch = AssistantProposalBatch(
             id: batchID,
             turnID: turnID,
             rawInput: rawUserInput,
-            summary: summary?.isEmpty == false ? summary! : "\(proposals.count) proposed changes",
+            summary: !joining && summary?.isEmpty == false ? summary! : "\(total) proposed \(total == 1 ? "change" : "changes")",
             status: .pending,
             createdAt: timestamp
         )
-        try await env.store.saveProposalBatch(batch, proposals: proposals)
-
-        return AssistantToolExecutionResult(
-            toolCallID: call.id,
-            toolName: call.name,
-            outputJSON: encodeObject(stagedOutput(count: proposals.count, unresolved: unresolved)),
-            summary: "Prepared \(proposals.count) \(proposals.count == 1 ? "change" : "changes") to review",
-            emittedBlocks: [.proposalBatch(id: "batch-\(batchID)", batchID: batchID)]
-        )
+        try await env.store.saveProposalBatch(batch, proposals: outcome.staged)
+        if let turnID { turnBatchIDs[turnID] = batchID }
+        outcome.batchID = batchID
+        return outcome
     }
 
-    private func stagedOutput(count: Int, unresolved: [String]) -> [String: Any] {
-        var out: [String: Any] = [
-            "staged": count,
-            "shown_to_user": "The user now sees an approval card listing these changes; nothing is saved until they approve. "
-                + "Reply in one short sentence. Don't restate the changes, and never mention IDs, batches or statuses.",
-        ]
-        if !unresolved.isEmpty {
-            out["not_found"] = unresolved
-            out["open_todos"] = env.todoStore.resolverCandidates.prefix(40).map { ["id": $0.id.uuidString, "title": $0.title] }
-        }
+    /// What the model can choose from when the item it named doesn't exist.
+    private func unresolvedCandidates(_ unresolved: [StageOutcome.Unresolved]) -> [AssistantTargetResolver.Candidate] {
+        let wantsNotes = unresolved.contains { $0.action == .appendNote }
+        let wantsTodos = unresolved.contains { $0.action == .completeTodo }
+        var out: [AssistantTargetResolver.Candidate] = []
+        if wantsTodos { out += env.todoStore.resolverCandidates.prefix(30) }
+        if wantsNotes { out += env.notesStore.resolverCandidates.prefix(30) }
         return out
+    }
+
+    static func preparedSummary(_ count: Int) -> String {
+        "Prepared \(count) \(count == 1 ? "change" : "changes") to review"
     }
 
     /// Two proposals are the same change when they do the same thing to the same-sounding title:
@@ -886,6 +1016,499 @@ final class AssistantToolRegistry {
         )
     }
 
+    // MARK: - Compact (Local Model) Tools
+
+    /// Runs one of the local model's single-purpose tools, answering in short plain sentences rather than
+    /// JSON: they cost fewer tokens, carry no IDs to echo, and read like something to talk about.
+    /// Returns nil for names that aren't compact tools.
+    private func runCompactTool(
+        call: AssistantToolCall,
+        args: [String: Any],
+        turnID: String?,
+        rawUserInput: String
+    ) async throws -> AssistantToolExecutionResult? {
+        func text(_ argument: String) -> String {
+            (args[argument] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func reply(_ output: String, summary: String, blocks: [AssistantUIBlock] = []) -> AssistantToolExecutionResult {
+            AssistantToolExecutionResult(toolCallID: call.id, toolName: call.name, outputJSON: output, summary: summary, emittedBlocks: blocks)
+        }
+
+        switch call.name {
+        case "get_my_day":
+            let brief = try await DailyBriefAggregator.build(
+                store: env.store,
+                agenda: env.agendaProvider(),
+                notes: env.notesStore.notes,
+                todoLists: env.todoStore.lists,
+                now: env.now()
+            )
+            var digest = Self.briefDigest(brief, now: env.now())
+            let waiting = ((try? await env.store.listPendingProposals()) ?? []).prefix(5)
+            if !waiting.isEmpty {
+                digest += "\nWaiting for the user's approval, so not done yet: " + waiting.map { "\($0.actionType.badgeLabel) “\($0.title)”" }.joined(separator: "; ")
+            }
+            return reply(
+                "The user sees all of this on a card. Don't list it: in a sentence or two, say what stands out.\n" + digest,
+                summary: "Checked your day",
+                blocks: [.dailyBrief(id: "brief-\(call.id)", brief: brief)]
+            )
+
+        case "find":
+            let query = text("query")
+            guard !query.isEmpty else { return reply("Say what to look for in `query`.", summary: "Search needs a query") }
+            let hits = try await env.store.search(query: query, scopeEntityNameOrID: nil, limit: 6, now: env.now())
+            // Open to-dos and notes whose titles share a word with the query, even before the index catches up.
+            let queryWords = Set(query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 })
+            func titled(_ title: String) -> Bool {
+                !queryWords.isDisjoint(with: title.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+            }
+            let indexed = Set(hits.map { $0.title.lowercased() })
+            let todoLines = env.todoStore.lists.flatMap(\.open).filter { titled($0.title) && !indexed.contains($0.title.lowercased()) }
+                .prefix(5).map { "- to-do: \($0.title)" }
+            let noteLines = env.notesStore.notes.filter { titled($0.displayTitle) && !indexed.contains($0.displayTitle.lowercased()) }
+                .prefix(3).map { "- note: \($0.displayTitle)" }
+            guard !hits.isEmpty || !todoLines.isEmpty || !noteLines.isEmpty else {
+                return reply("Nothing found for “\(query)”.", summary: "No memory matches for '\(query)'")
+            }
+            let lines = todoLines + noteLines + hits.map { hit -> String in
+                let snippet = String(hit.snippet.prefix(140)).replacingOccurrences(of: "\n", with: " ")
+                return "- \(hit.sourceType.rawValue): \(hit.title)" + (snippet.isEmpty ? "" : " — \(snippet)")
+            }
+            return reply(
+                (hits.isEmpty ? "" : "The user sees these results on screen; mention only what answers their question. ")
+                    + "Matches for “\(query)”:\n" + lines.joined(separator: "\n"),
+                summary: "Found \(lines.count) memory matches",
+                blocks: hits.isEmpty ? [] : [.searchResults(id: "search-\(call.id)", query: query, hits: hits)]
+            )
+
+        case "list":
+            return try await runCompactList(kind: text("kind").lowercased(), call: call)
+
+        case "remind":
+            let what = Self.capitalized(Self.strippingSpokenTime(text("what")))
+            guard !what.isEmpty else { return reply("Say what the reminder is for in `what`.", summary: "Reminder needs a title") }
+            // A time the user said outright ("at 6pm") beats the model's arithmetic, which small models
+            // get wrong by an hour or a day.
+            var when = text("when")
+            if let spoken = Self.spokenDate(in: rawUserInput, now: env.now()) { when = Self.iso(spoken) }
+            guard Self.parseDate(when, relativeTo: env.now()) != nil else {
+                return reply(
+                    "Couldn't read the time “\(when)”. Call remind again with `when` as an exact time, e.g. 2026-12-13T18:00:00+03:00. If the user didn't say a time, ask them.",
+                    summary: "Reminder needs a time"
+                )
+            }
+            var item: [String: Any] = ["action_type": ProposalActionType.createReminder.rawValue, "title": what, "due_at_iso": when]
+            // Small models fill optional fields they weren't asked for, and pick the wrong rule. The
+            // user's own words decide whether and how it repeats; the model's choice is only a fallback.
+            if let spokenRule = Self.spokenRecurrence(in: rawUserInput) {
+                item["recurrence"] = spokenRule
+            } else if !text("repeat").isEmpty, Self.mentionsRepetition(rawUserInput) {
+                item["recurrence"] = text("repeat")
+            }
+            return try await stageCompact([item], call: call, turnID: turnID, rawUserInput: rawUserInput)
+
+        case "add_todo":
+            let task = Self.cleanTodoTitle(text("task"))
+            guard !task.isEmpty else { return reply("Say the to-do in `task`.", summary: "To-do needs a title") }
+            var item: [String: Any] = ["action_type": ProposalActionType.createTodo.rawValue, "title": task]
+            // A list the user didn't name and doesn't have would be created out of thin air.
+            let list = text("list")
+            if !list.isEmpty, env.todoStore.listID(named: list) != nil || rawUserInput.localizedCaseInsensitiveContains(list) {
+                item["todo_list"] = list
+            }
+            return try await stageCompact([item], call: call, turnID: turnID, rawUserInput: rawUserInput)
+
+        case "complete_todo":
+            let task = text("task")
+            guard !task.isEmpty else { return reply("Say which to-do in `task`.", summary: "Which to-do?") }
+            // "numbers four, five and six": positions in the list the user was last shown.
+            if var positions = Self.listPositions(in: task) {
+                // The numbers the user said decide; small models drop or invent some ("4, 5" for
+                // "four, five and six", or counting on past the list).
+                let spoken = Self.spokenPositions(in: rawUserInput)
+                if !spoken.isEmpty { positions = spoken }
+                let shown = numberedOpenTodos()
+                let picked = positions.compactMap { shown.indices.contains($0 - 1) ? shown[$0 - 1] : nil }
+                guard !picked.isEmpty else {
+                    return reply("The list only goes up to \(shown.count). Ask the user which one they mean.", summary: "Couldn't find that item")
+                }
+                return try await stageCompact(
+                    picked.map { ["action_type": ProposalActionType.completeTodo.rawValue, "title": $0.title, "target_todo_id": $0.id.uuidString] },
+                    call: call, turnID: turnID, rawUserInput: rawUserInput
+                )
+            }
+            return try await stageCompact(
+                [["action_type": ProposalActionType.completeTodo.rawValue, "title": task]],
+                call: call, turnID: turnID, rawUserInput: rawUserInput
+            )
+
+        case "remember":
+            let fact = text("fact")
+            guard !fact.isEmpty else { return reply("Say what to remember in `fact`.", summary: "Nothing to remember") }
+            var item: [String: Any] = [
+                "action_type": ProposalActionType.saveMemory.rawValue,
+                "title": fact.count > 60 ? String(fact.prefix(57)) + "…" : fact,
+                "body": fact,
+            ]
+            // Link only to a project or person that exists; a guessed name would become a new entity.
+            let about = text("about")
+            if !about.isEmpty, let entity = try? await env.store.resolveEntity(nameOrID: about) {
+                item["linked_entities"] = [entity.name]
+            }
+            return try await stageCompact([item], call: call, turnID: turnID, rawUserInput: rawUserInput)
+
+        case "add_note":
+            let title = text("title")
+            let body = text("text")
+            guard !title.isEmpty || !body.isEmpty else { return reply("Give the note a `title` and `text`.", summary: "Note needs text") }
+            return try await stageCompact(
+                [["action_type": ProposalActionType.createNote.rawValue, "title": title.isEmpty ? String(body.prefix(40)) : title, "body": body]],
+                call: call, turnID: turnID, rawUserInput: rawUserInput
+            )
+
+        case "append_to_note":
+            let note = text("note")
+            let body = text("text")
+            guard !note.isEmpty, !body.isEmpty else { return reply("Say which `note` and the `text` to add.", summary: "Which note?") }
+            return try await stageCompact(
+                [["action_type": ProposalActionType.appendNote.rawValue, "title": note, "body": body]],
+                call: call, turnID: turnID, rawUserInput: rawUserInput
+            )
+
+        case "mac_action":
+            let kind = text("kind")
+            let target = text("target")
+            let result = runProposeMacAction(call: call, args: [
+                "kind": kind,
+                "target": target,
+                "title": Self.macActionTitle(kind: kind, target: target),
+            ])
+            guard !result.emittedBlocks.isEmpty else {
+                return reply("That action isn't possible: \(Self.plainError(result.outputJSON))", summary: result.summary)
+            }
+            return reply(
+                "A confirmation card is on screen; it runs only if the user confirms. Reply to the user in a few words.",
+                summary: result.summary,
+                blocks: result.emittedBlocks
+            )
+
+        case "mac_status":
+            return reply(env.systemStatusProvider(), summary: "Checked Mac status")
+
+        default:
+            return nil
+        }
+    }
+
+    private func runCompactList(kind: String, call: AssistantToolCall) async throws -> AssistantToolExecutionResult {
+        func reply(_ output: String, summary: String, blocks: [AssistantUIBlock] = []) -> AssistantToolExecutionResult {
+            AssistantToolExecutionResult(toolCallID: call.id, toolName: call.name, outputJSON: output, summary: summary, emittedBlocks: blocks)
+        }
+        switch kind {
+        case "reminders", "reminder":
+            let items = try await env.store.listReminders(statuses: [.scheduled, .snoozed, .fired], limit: 30)
+                .filter { $0.kind != .scheduledBrief }
+            guard !items.isEmpty else { return reply("The user has no upcoming reminders.", summary: "Found 0 reminders") }
+            let lines = items.prefix(15).map { reminder -> String in
+                let repeatLabel = reminder.recurrence.map { ", \($0.shortLabel.lowercased())" } ?? ""
+                return "- \(reminder.title) — \(AssistantDates.friendly(reminder.effectiveTriggerDate, now: env.now()))\(repeatLabel)"
+            }
+            return reply(
+                "The user sees these reminders on screen; summarise briefly. Upcoming reminders:\n" + lines.joined(separator: "\n"),
+                summary: "Found \(items.count) reminders",
+                blocks: [.reminders(id: "rem-\(call.id)", title: "Reminders", reminders: Array(items.prefix(8)))]
+            )
+        case "todos", "todo", "to-dos", "tasks":
+            let open = env.todoStore.lists.flatMap { list in list.open.map { (list: list.title, item: $0) } }
+            guard !open.isEmpty else { return reply("The user's to-do list is empty.", summary: "Listed 0 open to-dos") }
+            // Numbered, and remembered, so "check off 4 and 5" means what the user saw.
+            let shown = Array(open.prefix(25))
+            lastListedTodoIDs = shown.map(\.item.id)
+            let multipleLists = Set(open.map(\.list)).count > 1
+            let lines = shown.enumerated().map { index, entry in
+                "\(index + 1). \(entry.item.title)" + (multipleLists ? " — \(entry.list) list" : "")
+            }
+            return reply(
+                "Open to-dos (the user can refer to them by number):\n" + lines.joined(separator: "\n"),
+                summary: "Listed \(open.count) open to-dos"
+            )
+        case "notes", "note":
+            let notes = env.notesStore.orderedNotes.prefix(15)
+            guard !notes.isEmpty else { return reply("The user has no notes yet.", summary: "Listed 0 notes") }
+            let lines = notes.map { note -> String in
+                let preview = String(note.preview.prefix(80)).replacingOccurrences(of: "\n", with: " ")
+                return "- \(note.displayTitle)" + (preview.isEmpty ? "" : ": \(preview)")
+            }
+            return reply("Notes, newest first:\n" + lines.joined(separator: "\n"), summary: "Listed \(notes.count) notes")
+        default:
+            let entities = try await env.store.listEntities(kind: nil, includeArchived: false)
+            guard !entities.isEmpty else { return reply("The user hasn't added any projects or people yet.", summary: "Loaded 0 entities") }
+            let lines = entities.prefix(20).map { entity -> String in
+                let summary = String(entity.summary.prefix(80))
+                return "- \(entity.name) (\(entity.kind.rawValue))" + (summary.isEmpty ? "" : ": \(summary)")
+            }
+            return reply("Projects and people:\n" + lines.joined(separator: "\n"), summary: "Loaded \(entities.count) entities")
+        }
+    }
+
+    /// Stages compact-tool changes and tells the model, in a sentence, what the user now sees.
+    private func stageCompact(
+        _ items: [[String: Any]],
+        call: AssistantToolCall,
+        turnID: String?,
+        rawUserInput: String
+    ) async throws -> AssistantToolExecutionResult {
+        let outcome = try await stage(rawList: items, summary: nil, turnID: turnID, rawUserInput: rawUserInput)
+        if let batchID = outcome.batchID, let proposal = outcome.staged.first {
+            var described: String
+            let suggestion: String
+            if outcome.staged.count > 1 {
+                described = "\(proposal.actionType.badgeLabel) " + outcome.staged.map { "“\($0.title)”" }.joined(separator: ", ")
+                suggestion = proposal.actionType == .completeTodo
+                    ? "Ready to check off those \(outcome.staged.count). Just tap approve."
+                    : "All \(outcome.staged.count) are ready. Just tap approve."
+            } else {
+                described = "\(proposal.actionType.badgeLabel) “\(proposal.title)”"
+                if let due = proposal.payload.dueAt {
+                    described += ", \(AssistantDates.friendly(due, now: env.now()))"
+                    if let rule = proposal.payload.recurrence { described += ", \(rule.shortLabel.lowercased())" }
+                }
+                suggestion = Self.suggestedReply(for: proposal, now: env.now())
+            }
+            var output = "Approval card on screen: \(described). Nothing changes until it's approved. Reply with something like: “\(suggestion)”"
+            if !outcome.unresolved.isEmpty {
+                output += "\nNot found: " + outcome.unresolved.map { "“\($0.title)”" }.joined(separator: ", ") + "."
+            }
+            return AssistantToolExecutionResult(
+                toolCallID: call.id,
+                toolName: call.name,
+                outputJSON: output,
+                summary: Self.preparedSummary(outcome.staged.count),
+                emittedBlocks: [.proposalBatch(id: "batch-\(batchID)", batchID: batchID)],
+                confirmation: suggestion
+            )
+        }
+        if let missing = outcome.unresolved.first {
+            let isNote = missing.action == .appendNote
+            let options = isNote ? Array(env.notesStore.resolverCandidates.prefix(12).map(\.title)) : numberedOpenTodos().prefix(12).map(\.title)
+            let listing = options.isEmpty
+                ? (isNote ? "The user has no notes." : "The user has no open to-dos.")
+                : (isNote ? "The user's notes: " : "The user's open to-dos: ")
+                    + options.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "; ")
+            return AssistantToolExecutionResult(
+                toolCallID: call.id,
+                toolName: call.name,
+                outputJSON: "No \(isNote ? "note" : "to-do") matches “\(missing.title)”. \(listing). Call \(call.name) again with the exact title\(isNote ? "" : " or its number"), or ask the user which one they mean.",
+                summary: "Couldn't find that item"
+            )
+        }
+        if outcome.skipped > 0 {
+            return AssistantToolExecutionResult(
+                toolCallID: call.id,
+                toolName: call.name,
+                outputJSON: "That change is already waiting on an approval card. Don't add it again; tell the user it's ready to approve.",
+                summary: "Skipped a duplicate change"
+            )
+        }
+        return AssistantToolExecutionResult(
+            toolCallID: call.id,
+            toolName: call.name,
+            outputJSON: "That change was missing something. Check the arguments and try again.",
+            summary: "No valid proposals to stage"
+        )
+    }
+
+    /// Open to-dos in the order the user last saw them listed, then any newer ones.
+    private func numberedOpenTodos() -> [TodoItem] {
+        let open = env.todoStore.lists.flatMap(\.open)
+        guard !lastListedTodoIDs.isEmpty else { return open }
+        var ordered = lastListedTodoIDs.compactMap { id in open.first { $0.id == id } }
+        let shown = Set(ordered.map(\.id))
+        ordered += open.filter { !shown.contains($0.id) }
+        return ordered
+    }
+
+    /// Every list position mentioned in a sentence ("mark numbers four, five and six as done" → 4, 5, 6).
+    static func spokenPositions(in sentence: String) -> [Int] {
+        let tokens = sentence.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let kept = tokens.filter { listPositions(in: $0) != nil || ["and", "to", "through", "thru"].contains($0) }
+        return listPositions(in: kept.joined(separator: " ")) ?? []
+    }
+
+    /// "4", "#4", "numbers four, five and six", "4-6", "the 2nd": positions in a list, or nil when the
+    /// text is a title rather than numbers.
+    static func listPositions(in text: String) -> [Int]? {
+        var lowered = text.lowercased()
+        // Expand ranges first: "4-6", "4 to 6".
+        if let regex = try? NSRegularExpression(pattern: "(\\d+)\\s*(?:-|–|to|through|thru)\\s*(\\d+)") {
+            for match in regex.matches(in: lowered, range: NSRange(lowered.startIndex..., in: lowered)).reversed() {
+                guard let whole = Range(match.range, in: lowered),
+                      let a = Range(match.range(at: 1), in: lowered).flatMap({ Int(lowered[$0]) }),
+                      let b = Range(match.range(at: 2), in: lowered).flatMap({ Int(lowered[$0]) }),
+                      a <= b, b - a < 30 else { continue }
+                lowered.replaceSubrange(whole, with: (a...b).map(String.init).joined(separator: " "))
+            }
+        }
+        let words: [String: Int] = [
+            "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+            "eleven": 11, "twelve": 12, "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6,
+            "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10, "last": -1,
+        ]
+        let filler: Set<String> = ["and", "number", "numbers", "no", "item", "items", "the", "to", "do", "todo", "todos", "task", "tasks", "ones", "also", "plus"]
+        var positions: [Int] = []
+        for token in lowered.components(separatedBy: CharacterSet.alphanumerics.inverted) where !token.isEmpty {
+            let digits = token.replacingOccurrences(of: "(st|nd|rd|th)$", with: "", options: .regularExpression)
+            if let number = Int(digits), number > 0 {
+                positions.append(number)
+            } else if let number = words[token], number > 0 {
+                positions.append(number)
+            } else if !filler.contains(token) {
+                return nil
+            }
+        }
+        var seen = Set<Int>()
+        let unique = positions.filter { seen.insert($0).inserted }
+        return unique.isEmpty ? nil : unique
+    }
+
+    /// A few lines a model can talk about without reading the whole brief back.
+    static func briefDigest(_ brief: DailyBriefSnapshot, now: Date) -> String {
+        var lines: [String] = []
+        let time = Date.FormatStyle(date: .omitted, time: .shortened)
+        let upcoming = brief.agenda.filter { $0.allDay || $0.end > now }
+        if upcoming.isEmpty {
+            lines.append("Calendar: nothing else today.")
+        } else {
+            let events = upcoming.prefix(5).map { $0.allDay ? "\($0.title) (all day)" : "\($0.start.formatted(time)) \($0.title)" }
+            lines.append("Calendar: " + events.joined(separator: "; "))
+        }
+        if !brief.overdueReminders.isEmpty {
+            lines.append("Overdue reminders: " + brief.overdueReminders.prefix(4).map(\.title).joined(separator: "; "))
+        }
+        if !brief.dueTodayReminders.isEmpty {
+            lines.append("Reminders today: " + brief.dueTodayReminders.prefix(4).map {
+                "\($0.title) at \($0.effectiveTriggerDate.formatted(time))"
+            }.joined(separator: "; "))
+        }
+        lines.append(brief.openTodos.isEmpty
+            ? "To-dos: none open."
+            : "Open to-dos (\(brief.openTodos.count)): " + brief.openTodos.prefix(5).map(\.title).joined(separator: "; "))
+        return lines.joined(separator: "\n")
+    }
+
+    /// A natural line for the model to say once a change is on the card. Small models ignore "nothing is
+    /// saved yet" but happily echo a reply they're handed.
+    static func suggestedReply(for proposal: AssistantProposal, now: Date) -> String {
+        let title = proposal.title
+        switch proposal.actionType {
+        case .createReminder, .createScheduledJob:
+            let when = proposal.payload.dueAt.map { " " + AssistantDates.friendly($0, now: now).replacingOccurrences(of: "Today, ", with: "today at ").replacingOccurrences(of: "Tomorrow, ", with: "tomorrow at ") } ?? ""
+            let repeats = proposal.payload.recurrence.map { ", then \($0.shortLabel.lowercased())" } ?? ""
+            return "Sure, tap approve and I'll remind you\(when)\(repeats)."
+        case .createTodo: return "Tap approve and I'll add it to your list."
+        case .completeTodo: return "Ready to check off “\(title)”. Just tap approve."
+        case .saveMemory: return "Got it. Tap approve and I'll remember that."
+        case .createNote: return "Your note's ready. Tap approve to save it."
+        case .appendNote: return "Tap approve and I'll add that to “\(title)”."
+        default: return "It's ready. Just tap approve."
+        }
+    }
+
+    /// The date and time in the user's own words, when they named a time of day.
+    static func spokenDate(in text: String, now: Date) -> Date? {
+        let timeCue = "(?i)\\b(\\d{1,2}(:\\d{2})?\\s*(am|pm|a\\.m\\.|p\\.m\\.)|\\d{1,2}:\\d{2}|noon|midnight|in \\d+\\s*(minutes?|mins?|hours?|hrs?))\\b"
+        guard text.range(of: timeCue, options: .regularExpression) != nil,
+              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue),
+              let match = detector.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
+              let date = match.date,
+              date > now.addingTimeInterval(-60) else { return nil }
+        return date
+    }
+
+    /// "Send message — Miguel list" or "Send message (Miguel)" → "Send message", for a real list name.
+    static func strippingListLabel(_ title: String, lists: [String]) -> String {
+        var result = title
+        for list in lists where !list.isEmpty {
+            let name = NSRegularExpression.escapedPattern(for: list)
+            for pattern in ["\\s*[(\\[]\\s*(list:\\s*)?\(name)(\\s+list)?\\s*[)\\]]\\s*$", "\\s*[—–-]\\s*(list:\\s*)?\(name)(\\s+list)?\\s*$", "\\s+(in|on|from) (the |my )?\(name) list\\s*$"] {
+                result = result.replacingOccurrences(of: "(?i)" + pattern, with: "", options: .regularExpression)
+            }
+        }
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.count >= 2 ? trimmed : title
+    }
+
+    static func capitalized(_ text: String) -> String {
+        text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    /// "add oat milk to my list" arrives as "Oat milk to list"; the list is where it goes, not what it is.
+    static func cleanTodoTitle(_ raw: String) -> String {
+        var title = raw.replacingOccurrences(of: "(?i)^\\s*(please\\s+)?(add|put)\\s+", with: "", options: .regularExpression)
+        title = title.replacingOccurrences(
+            of: "(?i)\\s+(to|on|onto|in|into)\\s+(my\\s+|the\\s+)?(to-?do\\s+|shopping\\s+|grocery\\s+)?(list|to-?dos?|tasks)\\s*$",
+            with: "",
+            options: .regularExpression
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard title.count >= 2 else { return raw }
+        return capitalized(title)
+    }
+
+    /// How the user said a reminder repeats, in `parseRecurrence`'s words.
+    static func spokenRecurrence(in text: String) -> String? {
+        let lowered = text.lowercased()
+        func has(_ pattern: String) -> Bool { lowered.range(of: pattern, options: .regularExpression) != nil }
+        if has("\\b(every|each) ?weekday|\\bon weekdays\\b|\\bweekdays\\b") { return "weekdays" }
+        if has("\\b(every|each) (day|morning|evening|night|afternoon)\\b|\\bdaily\\b|\\bevery single day\\b") { return "daily" }
+        if has("\\b(every|each) (week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\\b|\\bweekly\\b|\\bon (mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays)\\b") { return "weekly" }
+        if has("\\b(every|each) month\\b|\\bmonthly\\b") { return "monthly" }
+        return nil
+    }
+
+    /// "Call mom tomorrow at 6pm" → "Call mom": the time belongs on the reminder, not in its title.
+    static func strippingSpokenTime(_ title: String) -> String {
+        let withoutRepeat = title.replacingOccurrences(
+            of: "(?i)\\s*\\b((every|each) ?(single )?(day|morning|evening|night|afternoon|week|month|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?|daily|weekly|monthly|on weekdays)\\b",
+            with: "",
+            options: .regularExpression
+        )
+        let title = withoutRepeat.trimmingCharacters(in: .whitespaces).count >= 2 ? withoutRepeat : title
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue),
+              let match = detector.firstMatch(in: title, range: NSRange(title.startIndex..<title.endIndex, in: title)),
+              let range = Range(match.range, in: title) else { return title }
+        var stripped = title.replacingCharacters(in: range, with: " ")
+        stripped = stripped.replacingOccurrences(of: "(?i)\\s+(at|on|by|for|in)\\s*$", with: "", options: .regularExpression)
+        stripped = stripped.replacingOccurrences(of: "\\s{2,}", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet.whitespaces.union(.punctuationCharacters))
+        return stripped.count >= 2 ? stripped : title
+    }
+
+    static func mentionsRepetition(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        return ["every", "each", "daily", "weekly", "monthly", "weekday", "repeat", "recurring", "always"]
+            .contains { lowered.contains($0) }
+    }
+
+    static func macActionTitle(kind: String, target: String) -> String {
+        switch MacActionKind(rawValue: kind) {
+        case .openURL: "Open \(URL(string: target)?.host ?? target)"
+        case .openApp: "Open \(target)"
+        case .copyToClipboard: "Copy text"
+        case .startNotchTimer: "Start a \(target)-minute timer"
+        case .runShortcut: "Run “\(target)”"
+        case .revealInFinder: "Show in Finder"
+        case nil: target
+        }
+    }
+
+    private static func plainError(_ json: String) -> String {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = object["error"] as? String else { return json }
+        return error
+    }
+
     // MARK: - Formatting & Parsing Helpers
 
     private func encodeObject(_ dict: [String: Any]) -> String {
@@ -894,7 +1517,7 @@ final class AssistantToolRegistry {
         return str
     }
 
-    private static func iso(_ date: Date) -> String {
+    static func iso(_ date: Date) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withTimeZone]
         formatter.timeZone = .current
@@ -916,6 +1539,12 @@ final class AssistantToolRegistry {
         for pattern in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
             localFmt.dateFormat = pattern
             if let d = localFmt.date(from: raw) { return d }
+        }
+        // Small models sometimes pass the user's words ("tomorrow at 6pm") instead of a timestamp.
+        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue),
+           let match = detector.firstMatch(in: raw, range: NSRange(raw.startIndex..<raw.endIndex, in: raw)),
+           let date = match.date {
+            return date
         }
         return nil
     }

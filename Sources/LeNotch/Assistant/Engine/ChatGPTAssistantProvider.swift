@@ -500,7 +500,12 @@ final class ChatGPTAssistantProvider: AssistantModelProvider, @unchecked Sendabl
 
     static func friendlyToolLabel(_ name: String) -> String {
         switch name {
-        case "search_memory": "Searching memory…"
+        case "search_memory", "find": "Searching memory…"
+        case "get_my_day": "Checking your day…"
+        case "list": "Looking that up…"
+        case "remind", "add_todo", "complete_todo", "remember", "add_note", "append_to_note": "Preparing changes…"
+        case "mac_action": "Preparing Mac action…"
+        case "mac_status": "Checking your Mac…"
         case "get_entity_graph": "Looking at the project…"
         case "list_entities": "Checking projects…"
         case "list_reminders": "Checking reminders…"

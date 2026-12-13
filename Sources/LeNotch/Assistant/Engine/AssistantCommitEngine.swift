@@ -492,12 +492,25 @@ enum AssistantTargetResolver {
             let title = normalized($0.title)
             return !title.isEmpty && (title.contains(wanted) || wanted.contains(title))
         }
-        if contained.count == 1 { return contained[0] }
+        // Several copies of the same to-do are interchangeable: take the first.
+        if let first = contained.first, contained.allSatisfy({ normalized($0.title) == normalized(first.title) }) {
+            return first
+        }
+        // Otherwise prefer the longest contained title, if it's the only one that long ("Send message
+        // to Slack channel" over "Send message").
+        if contained.count > 1 {
+            let longest = contained.map { normalized($0.title).count }.max() ?? 0
+            let top = contained.filter { normalized($0.title).count == longest }
+            if let first = top.first, top.allSatisfy({ normalized($0.title) == normalized(first.title) }), wanted.contains(normalized(first.title)) {
+                return first
+            }
+        }
 
         let hintWords = words(hint)
         guard !hintWords.isEmpty else { return nil }
         var best: (candidate: Candidate, score: Double)?
         var tied = false
+        var tiedWith: [Candidate] = []
         for candidate in candidates {
             let titleWords = words(candidate.title)
             guard !titleWords.isEmpty else { continue }
@@ -512,19 +525,29 @@ enum AssistantTargetResolver {
                 if score > current.score + 0.001 {
                     best = (candidate, score)
                     tied = false
+                    tiedWith = []
                 } else if abs(score - current.score) <= 0.001 {
                     tied = true
+                    tiedWith.append(candidate)
                 }
             } else {
                 best = (candidate, score)
             }
         }
-        return tied ? nil : best?.candidate
+        if let best, !tied { return best.candidate }
+        if let best, tiedWith.allSatisfy({ normalized($0.title) == normalized(best.candidate.title) }) {
+            return best.candidate
+        }
+
+        // "the slack one": a single distinctive word that only one candidate shares is enough.
+        let sharing = candidates.filter { !words($0.title).intersection(hintWords).isEmpty }
+        return sharing.count == 1 ? sharing[0] : nil
     }
 
     private static let stopWords: Set<String> = [
         "a", "an", "the", "to", "for", "of", "on", "in", "at", "and", "or", "my", "me", "with",
         "about", "from", "by", "is", "it", "this", "that", "todo", "to-do", "task",
+        "one", "done", "mark", "finished", "finish", "complete", "completed", "check", "off", "as", "please",
     ]
 
     private static func normalized(_ text: String) -> String {

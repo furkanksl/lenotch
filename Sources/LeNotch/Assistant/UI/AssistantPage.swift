@@ -63,6 +63,7 @@ struct AssistantPage: View {
         }
         .onChange(of: composerFocused) { _, focused in
             director.replyFocused = focused
+            if focused { coordinator.prewarmModel() }
         }
         .onDisappear {
             composerFocused = false

@@ -383,16 +383,22 @@ final class AssistantProvidersAndSafetyTests: XCTestCase {
             XCTAssertTrue(option.revision.allSatisfy { $0.isHexDigit })
         }
 
-        // Conversation compaction: >8 messages inserts summary + retains last 8 verbatim.
+        // Compaction keeps the newest exchanges that fit the budget, starting on a user message.
         let manyMessages = (1...12).map { i in
-            AssistantMessage(role: i.isMultiple(of: 2) ? .assistant : .user, text: "Message \(i)")
+            AssistantMessage(role: i.isMultiple(of: 2) ? .assistant : .user, text: String(repeating: "word ", count: 20) + "\(i)")
         }
-        let compacted = LocalMLXAssistantProvider.buildCompactedHistoryEntries(systemPrompt: "Sys", messages: manyMessages)
-        XCTAssertEqual(compacted.count, 10) // system + summary + 8 verbatim
-        XCTAssertEqual(compacted[0].role, .system)
-        XCTAssertTrue(compacted[1].text.contains("Earlier conversation summary"))
-        XCTAssertEqual(compacted[2].text, "Message 5")
-        XCTAssertEqual(compacted.last?.text, "Message 12")
+        let compacted = LocalMLXAssistantProvider.compactHistory(manyMessages, budgetTokens: 150)
+        XCTAssertFalse(compacted.isEmpty)
+        XCTAssertLessThan(compacted.count, manyMessages.count)
+        XCTAssertEqual(compacted.first?.role, .user)
+        XCTAssertEqual(compacted.last?.text, manyMessages.last?.text)
+        XCTAssertEqual(LocalMLXAssistantProvider.compactHistory(manyMessages, budgetTokens: 100_000).count, 12)
+        // A reply that was only a card gets a stand-in, so roles keep alternating.
+        let cardOnly = LocalMLXAssistantProvider.compactHistory(
+            [AssistantMessage(role: .user, text: "hi"), AssistantMessage(role: .assistant, text: " ")],
+            budgetTokens: 1_000
+        )
+        XCTAssertEqual(cardOnly.last?.text, "Done.")
 
         // Qwen3 <think>...</think> stream filter across chunk boundaries.
         var inThink = false

@@ -307,11 +307,20 @@ final class AssistantCoordinator {
             activeTab = .talk
             orbDocked = false
             speech.start(silenceDuration: preferences.sendAfterPause ? preferences.silenceDuration : nil)
+            // While they talk, get the model ready to answer.
+            prewarmModel()
         case .listening:
             speech.stopAndTranscribe()
         case .preparing, .transcribing:
             cancelListening()
         }
+    }
+
+    /// Loads the local model ahead of a turn, so the reply doesn't wait on the weights.
+    func prewarmModel() {
+        guard providerOverride == nil, preferences.provider == .localMLX else { return }
+        localProvider.configure(option: preferences.localModel, idleUnloadMinutes: preferences.idleUnloadMinutes)
+        localProvider.prewarm()
     }
 
     func cancelListening() {
@@ -448,9 +457,8 @@ final class AssistantCoordinator {
             persistedAttachments.append(att)
         }
 
-        let userMessageText = userText + AssistantPromptBuilder.formatAttachmentsContext(persistedAttachments)
         var historyMessages: [AssistantMessage] = []
-        for past in turns.suffix(6) {
+        for past in turns.suffix(12) {
             if !past.transcript.isEmpty {
                 historyMessages.append(AssistantMessage(role: .user, text: past.transcript))
             }
@@ -458,7 +466,6 @@ final class AssistantCoordinator {
                 historyMessages.append(AssistantMessage(role: .assistant, text: past.responseText))
             }
         }
-        historyMessages.append(AssistantMessage(role: .user, text: userMessageText))
 
         // Optimistically add user turn card to UI while response streams.
         let pendingTurn = AssistantTurn(
@@ -477,14 +484,17 @@ final class AssistantCoordinator {
         persist(pendingTurn, attachments: persistedAttachments)
 
         let provider = makeActiveProvider()
-        let isLocal = provider.id == "local_mlx"
+        // Local models get a compact brief and a few single-purpose tools; the connected model the full set.
+        let profile: AssistantToolProfile = provider.id == "local_mlx" ? .compact : .full
         let activeEntities = (try? await store.listEntities(includeArchived: false)) ?? []
-        let systemPrompt = AssistantPromptBuilder.buildSystemPrompt(
-            entities: activeEntities,
-            now: timestamp,
-            compactForLocal: isLocal
-        )
-        let tools = toolRegistry.toolDefinitions(includeLocalWebSearch: !provider.supportsHostedWebSearch)
+        let systemPrompt = AssistantPromptBuilder.instructions(for: profile)
+        let tools = toolRegistry.toolDefinitions(profile: profile, includeLocalWebSearch: !provider.supportsHostedWebSearch)
+        let context = AssistantPromptBuilder.turnContext(entities: activeEntities, now: timestamp, profile: profile)
+        historyMessages.append(AssistantMessage(
+            role: .user,
+            text: AssistantPromptBuilder.composeUserMessage(context: context, userText: userText, attachments: persistedAttachments),
+            historyText: pendingTurn.transcript
+        ))
 
         do {
             let output = try await provider.runTurn(
@@ -520,12 +530,14 @@ final class AssistantCoordinator {
                 ), at: 0)
             }
 
+            var seenBlockIDs = Set<String>()
+            finalBlocks = finalBlocks.filter { seenBlockIDs.insert($0.id).inserted }
             let completedTurn = AssistantTurn(
                 id: turnID,
                 conversationID: conversation.id,
                 role: "turn",
                 transcript: pendingTurn.transcript,
-                responseText: output.text,
+                responseText: AssistantReplySanitizer.clean(output.text),
                 uiBlocks: finalBlocks,
                 modelID: output.modelID,
                 provider: output.providerID,
@@ -534,7 +546,7 @@ final class AssistantCoordinator {
             if let idx = turns.firstIndex(where: { $0.id == turnID }) {
                 turns[idx] = completedTurn
             }
-            if output.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            if completedTurn.responseText.isEmpty,
                !finalBlocks.contains(where: { !$0.isToolTrace }) {
                 turnIssues[turnID] = .empty
             }
@@ -596,6 +608,8 @@ final class AssistantCoordinator {
             setStatus("Writing…")
             streamingText += delta
             if !orbDocked { orbDocked = true }
+        case .replaceText(let text):
+            streamingText = text
         case .toolStarted(_, let label):
             setStatus(label)
         case .toolFinished(_, let summary):

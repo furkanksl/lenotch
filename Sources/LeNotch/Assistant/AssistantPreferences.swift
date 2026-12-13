@@ -23,30 +23,40 @@ enum AssistantProviderKind: String, CaseIterable, Identifiable, Codable, Sendabl
 }
 
 enum LocalMLXModelOption: String, CaseIterable, Identifiable, Codable, Sendable {
+    case qwen35_2B = "qwen3.5-2b-4bit"
+    case qwen35_4B = "qwen3.5-4b-4bit"
     case qwen25_3B = "qwen2.5-3b-4bit"
     case qwen25_1_5B = "qwen2.5-1.5b-4bit"
     case qwen3_4B = "qwen3-4b-4bit"
+
+    static let recommended: LocalMLXModelOption = .qwen35_2B
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .qwen25_3B: "Qwen 2.5 3B (4-bit)"
-        case .qwen25_1_5B: "Qwen 2.5 1.5B Compact (4-bit)"
-        case .qwen3_4B: "Qwen 3 4B (4-bit)"
+        case .qwen35_2B: "Qwen 3.5 2B"
+        case .qwen35_4B: "Qwen 3.5 4B"
+        case .qwen25_3B: "Qwen 2.5 3B"
+        case .qwen25_1_5B: "Qwen 2.5 1.5B"
+        case .qwen3_4B: "Qwen 3 4B"
         }
     }
 
     var detail: String {
         switch self {
-        case .qwen25_3B: "Recommended default · ~1.8 GB weights · stays under 2.5 GB active RAM."
-        case .qwen25_1_5B: "Compact option for 8 GB Macs · ~1.0 GB weights · very fast responses."
-        case .qwen3_4B: "Higher reasoning quality · ~2.3 GB weights · near the 2.5 GB budget ceiling."
+        case .qwen35_2B: "Recommended · 1.7 GB · quick, natural replies and reliable tool use."
+        case .qwen35_4B: "Most capable · 3 GB · best for Macs with 16 GB or more."
+        case .qwen25_3B: "Older · 1.8 GB · less reliable with tools."
+        case .qwen25_1_5B: "Older and smallest · 1 GB · often skips tools in longer chats."
+        case .qwen3_4B: "Older · 2.3 GB · capable but slower than Qwen 3.5."
         }
     }
 
     var repository: String {
         switch self {
+        case .qwen35_2B: "mlx-community/Qwen3.5-2B-4bit"
+        case .qwen35_4B: "mlx-community/Qwen3.5-4B-4bit"
         case .qwen25_3B: "mlx-community/Qwen2.5-3B-Instruct-4bit"
         case .qwen25_1_5B: "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
         case .qwen3_4B: "mlx-community/Qwen3-4B-4bit"
@@ -56,6 +66,8 @@ enum LocalMLXModelOption: String, CaseIterable, Identifiable, Codable, Sendable 
     /// Pinned HuggingFace commit SHAs so downloaded artifacts never drift silently.
     var revision: String {
         switch self {
+        case .qwen35_2B: "674aaa7240b91e8012fcad5d791b7dfe5ba90207"
+        case .qwen35_4B: "0e7ffd5c629ef7719d4cbc04069232580bfa9d9c"
         case .qwen25_3B: "4f83f8f146fdf28b512a06562b671d7af4fab457"
         case .qwen25_1_5B: "8b403126fc14f14cfc99bb4cfa72ecbc129ea677"
         case .qwen3_4B: "4dcb3d101c2a062e5c1d4bb173588c54ea6c4d25"
@@ -64,11 +76,45 @@ enum LocalMLXModelOption: String, CaseIterable, Identifiable, Codable, Sendable 
 
     var estimatedRAMMB: Int {
         switch self {
+        case .qwen35_2B: 1700
+        case .qwen35_4B: 3100
         case .qwen25_3B: 1950
         case .qwen25_1_5B: 1100
         case .qwen3_4B: 2450
         }
     }
+
+    /// How this model should be sampled and how much conversation it may hold.
+    var generation: LocalModelGeneration {
+        switch self {
+        case .qwen35_2B, .qwen35_4B:
+            // Qwen 3.5 model cards, non-thinking "general" settings. Hybrid attention keeps only one
+            // layer in four in the KV cache, so these can hold a long conversation cheaply.
+            LocalModelGeneration(temperature: 0.7, topP: 0.8, topK: 20, presencePenalty: 1.5, repetitionPenalty: nil, contextBudget: 12_000)
+        case .qwen3_4B:
+            // Qwen 3 card, non-thinking mode. Full attention on every layer: a smaller budget keeps the
+            // KV cache within a few hundred MB.
+            LocalModelGeneration(temperature: 0.7, topP: 0.8, topK: 20, presencePenalty: 1.0, repetitionPenalty: nil, contextBudget: 5_000)
+        case .qwen25_3B, .qwen25_1_5B:
+            // Qwen 2.5's generation_config.json, but cooler: at 0.7 these small models skip tools and
+            // invent answers; tool-calling evaluations run them near 0.
+            LocalModelGeneration(temperature: 0.2, topP: 0.8, topK: 20, presencePenalty: nil, repetitionPenalty: 1.05, contextBudget: 7_000)
+        }
+    }
+}
+
+/// Sampling and context limits for one local model, taken from its publisher's recommendations.
+struct LocalModelGeneration: Equatable, Sendable {
+    var temperature: Float
+    var topP: Float
+    var topK: Int
+    var presencePenalty: Float?
+    var repetitionPenalty: Float?
+    /// Tokens of conversation (prompt, tools and history) to hold before compacting.
+    var contextBudget: Int
+    var maxOutputTokens = 640
+    /// Hybrid-thinking models answer directly: the notch wants a quick reply, not a reasoning trace.
+    var templateContext: [String: Bool] { ["enable_thinking": false] }
 }
 
 @MainActor @Observable
@@ -205,7 +251,7 @@ final class AssistantPreferences {
         self.provider = AssistantProviderKind(rawValue: defaults.string(forKey: Key.provider) ?? "") ?? .chatGPT
         let savedModel = defaults.string(forKey: Key.chatGPTModel)?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.chatGPTModel = (savedModel?.isEmpty == false ? savedModel! : Self.defaultChatGPTModel)
-        self.localModel = LocalMLXModelOption(rawValue: defaults.string(forKey: Key.localModel) ?? "") ?? .qwen25_3B
+        self.localModel = LocalMLXModelOption(rawValue: defaults.string(forKey: Key.localModel) ?? "") ?? .recommended
         let savedIdle = defaults.object(forKey: Key.idleUnloadMinutes) as? Int
         self.idleUnloadMinutes = min(max(savedIdle ?? 5, 1), 60)
         self.sendAfterPause = defaults.object(forKey: Key.sendAfterPause) as? Bool ?? false

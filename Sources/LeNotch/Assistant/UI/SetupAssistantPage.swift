@@ -275,7 +275,8 @@ struct SetupAssistantPage: View {
                     }
                 }
                 .labelsHidden()
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
+                .fixedSize()
                 .disabled(downloading)
 
                 if let err = coordinator?.localModelError, !err.isEmpty {
@@ -295,8 +296,8 @@ struct SetupAssistantPage: View {
 
         SetupRow(
             icon: .hardDrive,
-            title: "Memory budget (≤ 2.5 GB)",
-            detail: "256 MB Metal cache cap, 4096 KV limit. The model stays loaded until idle unless macOS reports critical memory pressure. Current app footprint: \(residentMB) MB."
+            title: "Memory",
+            detail: "About \(selected.estimatedRAMMB / 100 * 100) MB while loaded, plus a conversation cache trimmed to fit. The model stays loaded until idle unless macOS runs short of memory. Current app footprint: \(residentMB) MB."
         ) {
             Stepper("Idle \(preferences.idleUnloadMinutes)m", value: $preferences.idleUnloadMinutes, in: 1...60)
                 .frame(width: 112)
