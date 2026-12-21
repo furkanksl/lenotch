@@ -26,7 +26,7 @@ final class ToolShortcutRoutingTests: XCTestCase {
 
     func testPageShortcutsOpenHiddenToolsAndRepeatingClosesThem() throws {
         let pageTargets = ToolShortcutTarget.allCases.filter { $0.page != nil }
-        XCTAssertEqual(pageTargets.count, 11)
+        XCTAssertEqual(pageTargets.count, 10)
         for target in pageTargets {
             let director = try director()
             defer { director.stopAll() }

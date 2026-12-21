@@ -94,13 +94,6 @@ final class DictationAudioCapture: @unchecked Sendable {
         return Array(samples[index...])
     }
 
-    func samples(at offset: Int, count: Int) -> [Float]? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard offset >= 0, offset <= samples.count, count > 0, count <= samples.count - offset else { return nil }
-        return Array(samples[offset..<(offset + count)])
-    }
-
     nonisolated static func tapHandler(for capture: DictationAudioCapture) -> @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void {
         { [capture] buffer, _ in capture.append(buffer) }
     }
@@ -180,11 +173,6 @@ final class DictationAudioRecorder {
         let samples = capture.samples(since: readIndex)
         readIndex += samples.count
         return samples
-    }
-
-    /// Reads a full frame for a separate consumer without advancing the transcription cursor.
-    func readSamples(at offset: Int, count: Int) -> [Float]? {
-        capture?.samples(at: offset, count: count)
     }
 
     func cancel() { stopWithoutAudio() }

@@ -21,7 +21,6 @@ enum AnalyticsFeature: String, CaseIterable, Sendable {
     case today = "today"
     case todo = "todo"
     case notes = "notes"
-    case assistant = "assistant"
     case shortcuts = "shortcuts"
     case system = "system"
     case usage = "usage"
@@ -48,7 +47,6 @@ extension TrayModel.Page {
         case .system: .system
         case .todo: .todo
         case .notes: .notes
-        case .assistant: .assistant
         case .notifications: .inbox
         }
     }

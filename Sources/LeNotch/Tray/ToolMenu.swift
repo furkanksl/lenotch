@@ -3,7 +3,7 @@ import Observation
 
 /// One entry of the notch's tools menu, in its default order.
 enum TrayTool: String, CaseIterable, Identifiable {
-    case chat, dictation, prompter, today, launcher, clipboard, shelf, shortcuts, usage, system, todo, notes, assistant, notifications
+    case chat, dictation, prompter, today, launcher, clipboard, shelf, shortcuts, usage, system, todo, notes, notifications
 
     var id: Self { self }
 
@@ -22,7 +22,6 @@ enum TrayTool: String, CaseIterable, Identifiable {
         case .system: "System"
         case .todo: "To-do"
         case .notes: "Notes"
-        case .assistant: "Assistant"
         case .notifications: "Notifications"
         }
     }
@@ -44,7 +43,6 @@ enum TrayTool: String, CaseIterable, Identifiable {
         case .system: "CPU, memory and storage on this Mac."
         case .todo: "Lists of things to do, kept on this Mac."
         case .notes: "Write notes on this Mac."
-        case .assistant: "Voice-first personal assistant with memory, reminders and daily briefs."
         case .notifications: "Your recent notifications, shown as Inbox. New ones still appear as banners."
         }
     }
@@ -63,7 +61,6 @@ enum TrayTool: String, CaseIterable, Identifiable {
         case .system: .system
         case .todo: .todo
         case .notes: .notes
-        case .assistant: .assistant
         case .notifications: .inbox
         }
     }
@@ -81,7 +78,6 @@ enum TrayTool: String, CaseIterable, Identifiable {
         case .system: .system
         case .todo: .todo
         case .notes: .notes
-        case .assistant: .assistant
         case .notifications: .notifications
         }
     }

@@ -3,7 +3,6 @@ import Combine
 import CryptoKit
 import Darwin
 import Foundation
-import LocalAuthentication
 import Security
 
 public struct ChatGPTCredentials: Sendable {
@@ -21,7 +20,7 @@ public enum ChatGPTAccountStatus: Equatable {
 enum ChatGPTAccountError: LocalizedError {
     case alreadyConnecting, unavailable, cancelled, timedOut, invalidCallback
     case rejected(Int), invalidToken, missingAccount, missingRefreshToken
-    case sessionExpired, keychain(OSStatus), network, browser
+    case sessionExpired, storage, network, browser
 
     var errorDescription: String? {
         switch self {
@@ -35,7 +34,7 @@ enum ChatGPTAccountError: LocalizedError {
         case .missingAccount: "ChatGPT did not provide an account identifier. Please sign in again."
         case .missingRefreshToken: "ChatGPT did not provide a renewable session. Please sign in again."
         case .sessionExpired: "Your ChatGPT session expired. Please sign in again."
-        case .keychain: "LeNotch could not access its ChatGPT sign-in in Keychain."
+        case .storage: "LeNotch could not access its ChatGPT sign-in in Application Support."
         case .network: "Could not reach ChatGPT. Please try again."
         case .browser: "Could not open your browser for ChatGPT sign-in."
         }
@@ -45,14 +44,14 @@ enum ChatGPTAccountError: LocalizedError {
 /// This is an independent LeNotch account. It never imports Codex CLI's credentials.
 @MainActor
 public final class ChatGPTAccount: ObservableObject {
-    public static let shared = ChatGPTAccount()
+    public static let shared = ChatGPTAccount(store: ChatGPTAccountStore())
     @Published public private(set) var status: ChatGPTAccountStatus = .disconnected
 
     // Transient refresh failures retain the linked account so dictation can retry later.
     @Published private(set) var isConnected = false
     var connectionGeneration: Int { generation }
 
-    private let keychain = ChatGPTAccountKeychain()
+    private let store: ChatGPTAccountStore
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 45
@@ -65,9 +64,9 @@ public final class ChatGPTAccount: ObservableObject {
     private var refreshTask: Task<ChatGPTStoredCredentials, Error>?
     private var generation = 0
 
-    private init() {
-        // Reading our own item does not request access to another application's Keychain entries.
-        if let saved = try? keychain.load() {
+    init(store: ChatGPTAccountStore) {
+        self.store = store
+        if let saved = try? store.load() {
             isConnected = true
             status = .connected(email: saved.email, plan: saved.plan)
         }
@@ -106,7 +105,7 @@ public final class ChatGPTAccount: ObservableObject {
             ])
             let saved = try ChatGPTStoredCredentials(tokenData: response, previous: nil)
             guard currentGeneration == generation, !Task.isCancelled else { throw CancellationError() }
-            try keychain.save(saved)
+            try store.save(saved)
             generation += 1
             isConnected = true
             status = .connected(email: saved.email, plan: saved.plan)
@@ -126,7 +125,7 @@ public final class ChatGPTAccount: ObservableObject {
         refreshTask?.cancel()
         refreshTask = nil
         do {
-            try keychain.delete()
+            try store.delete()
             status = .disconnected
         } catch {
             status = .error(error.localizedDescription)
@@ -136,7 +135,7 @@ public final class ChatGPTAccount: ObservableObject {
     /// Refreshes at most once for concurrent callers. A forced refresh is for a request that got a 401.
     public func validCredentials(forceRefresh: Bool = false) async throws -> ChatGPTCredentials {
         if let refreshTask { return try await refreshTask.value.publicCredentials }
-        guard let saved = try keychain.load() else { throw ChatGPTAccountError.unavailable }
+        guard isConnected, let saved = try store.load() else { throw ChatGPTAccountError.unavailable }
         if !forceRefresh && !saved.needsRefresh(at: Date()) { return saved.publicCredentials }
 
         let currentGeneration = generation
@@ -147,7 +146,7 @@ public final class ChatGPTAccount: ObservableObject {
             ])
             let updated = try ChatGPTStoredCredentials(tokenData: data, previous: saved)
             guard currentGeneration == generation, !Task.isCancelled else { throw CancellationError() }
-            try keychain.save(updated)
+            try store.save(updated)
             isConnected = true
             status = .connected(email: updated.email, plan: updated.plan)
             return updated
@@ -159,7 +158,7 @@ public final class ChatGPTAccount: ObservableObject {
         } catch {
             if currentGeneration == generation {
                 if case ChatGPTAccountError.sessionExpired = error {
-                    try? keychain.delete()
+                    try? store.delete()
                     isConnected = false
                     status = .error(ChatGPTAccountError.sessionExpired.localizedDescription)
                 } else if !(error is CancellationError) {
@@ -342,50 +341,56 @@ private extension String {
     var nonblank: String? { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self }
 }
 
-private struct ChatGPTAccountKeychain {
-    // ThisDeviceOnly: never sync account tokens; distinct from Codex/Claude CLI Keychain items.
-    private let service = "com.lenotch.app.chatgpt.oauth"
-    private let account = "account-v1"
+struct ChatGPTAccountStore {
+    let url: URL
 
-    private var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-         kSecAttrAccount as String: account]
+    init(url: URL = URL.applicationSupportDirectory.appending(path: "lenotch/chatgpt/account.json")) {
+        self.url = url
     }
 
     func load() throws -> ChatGPTStoredCredentials? {
-        var query = query
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        query[kSecUseAuthenticationContext as String] = context
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw ChatGPTAccountError.keychain(status) }
-        guard let data = result as? Data,
-              let credentials = try? JSONDecoder().decode(ChatGPTStoredCredentials.self, from: data) else {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        } catch {
+            throw ChatGPTAccountError.storage
+        }
+        guard let credentials = try? JSONDecoder().decode(ChatGPTStoredCredentials.self, from: data),
+              !credentials.accessToken.isEmpty, !credentials.refreshToken.isEmpty, !credentials.accountID.isEmpty else {
             throw ChatGPTAccountError.invalidToken
         }
         return credentials
     }
 
     func save(_ credentials: ChatGPTStoredCredentials) throws {
-        let data = try JSONEncoder().encode(credentials)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var attributes = query
-            attributes[kSecValueData as String] = data
-            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            let added = SecItemAdd(attributes as CFDictionary, nil)
-            guard added == errSecSuccess else { throw ChatGPTAccountError.keychain(added) }
-        } else if status != errSecSuccess { throw ChatGPTAccountError.keychain(status) }
+        let directory = url.deletingLastPathComponent()
+        let temp = directory.appending(path: ".\(UUID().uuidString).tmp")
+        do {
+            let data = try JSONEncoder().encode(credentials)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            // Set access when the file is created, before writing any credentials, then replace atomically.
+            let descriptor = open(temp.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+            guard descriptor >= 0 else { throw ChatGPTAccountError.storage }
+            defer { try? FileManager.default.removeItem(at: temp) }
+            let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            try file.write(contentsOf: data)
+            try file.close()
+            guard rename(temp.path, url.path) == 0 else { throw ChatGPTAccountError.storage }
+        } catch {
+            throw ChatGPTAccountError.storage
+        }
     }
 
     func delete() throws {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw ChatGPTAccountError.keychain(status)
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {
+            return
+        } catch {
+            throw ChatGPTAccountError.storage
         }
     }
 }

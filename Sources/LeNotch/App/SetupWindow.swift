@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum SetupPage: String, CaseIterable, Identifiable {
-    case permissions, appearance, dictation, notifications, agents, assistant, launcher, tools
+    case permissions, appearance, dictation, notifications, agents, launcher, tools
 
     var id: Self { self }
 
@@ -13,7 +13,6 @@ enum SetupPage: String, CaseIterable, Identifiable {
         case .dictation: "Dictation"
         case .notifications: "Notifications"
         case .agents: "AI & Agents"
-        case .assistant: "Assistant"
         case .launcher: "Launcher"
         case .tools: "Tools"
         }
@@ -26,7 +25,6 @@ enum SetupPage: String, CaseIterable, Identifiable {
         case .dictation: .mic
         case .notifications: .bell
         case .agents: .aiBrain
-        case .assistant: .magicWand
         case .launcher: .grid
         case .tools: .settings
         }
@@ -39,7 +37,6 @@ enum SetupPage: String, CaseIterable, Identifiable {
         case .dictation: "Speak in any app. Transcribe on this Mac or with your connected ChatGPT account."
         case .notifications: "Show new notifications in the notch as they arrive."
         case .agents: "Chat with ChatGPT from the notch, and follow your Claude and Codex sessions."
-        case .assistant: "Voice-first personal assistant with local memory graph, reminders, daily brief, and cloud or on-device models."
         case .launcher: "Open your apps, folders and websites straight from the notch."
         case .tools: "Drag to reorder. Shortcuts work even when hidden."
         }
@@ -137,9 +134,6 @@ struct SetupView: View {
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("lenotch.settings.tools.open"))) { _ in
             open(.tools)
         }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("lenotch.settings.assistant.open"))) { _ in
-            open(.assistant)
-        }
     }
 
     private var cardShape: UnevenRoundedRectangle {
@@ -178,7 +172,6 @@ struct SetupView: View {
                 page = .permissions
             }
         case .agents: SetupAgentsPage()
-        case .assistant: SetupAssistantPage(coordinator: AssistantCoordinator.shared) { open(.permissions) }
         case .launcher: SetupLauncherPage()
         case .tools: SetupToolsPage()
         }

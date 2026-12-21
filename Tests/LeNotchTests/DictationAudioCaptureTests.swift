@@ -23,21 +23,6 @@ final class DictationAudioCaptureTests: XCTestCase {
         XCTAssertGreaterThan(capture.level(), 0)
     }
 
-    func testReadingAFullFrameDoesNotConsumeTheTranscriptionSamples() throws {
-        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
-        let capture = try XCTUnwrap(DictationAudioCapture(inputFormat: format))
-        let frame = 4_096
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frame * 2)))
-        buffer.frameLength = AVAudioFrameCount(frame * 2)
-        for index in 0..<(frame * 2) { buffer.floatChannelData![0][index] = Float(index) / Float(frame * 2) }
-        capture.append(buffer)
-
-        let first = try XCTUnwrap(capture.samples(at: 0, count: frame))
-        let second = try XCTUnwrap(capture.samples(at: frame, count: frame))
-        XCTAssertEqual(first + second, capture.samples(since: 0))
-        XCTAssertNil(capture.samples(at: frame * 2, count: frame))
-    }
-
     /// Feeds `seconds` of a tone (0 Hz: silence) through the tap, a buffer at a time, as the mic would.
     private func meter(tone hz: Double, seconds: Double = 0.6) throws -> DictationMeter {
         let rate = 48_000.0

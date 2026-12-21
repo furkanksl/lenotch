@@ -71,6 +71,42 @@ final class ChatGPTAccountTests: XCTestCase {
         ]), previous: rotated).refreshToken, "refresh-2")
     }
 
+    @MainActor
+    func testAccountRestoresPrivateJSONAndDisconnectRemovesIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let url = directory.appending(path: "chatgpt/account.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ChatGPTAccountStore(url: url)
+        XCTAssertNil(try store.load())
+        XCTAssertNoThrow(try store.delete())
+
+        let initial = try ChatGPTStoredCredentials(tokenData: json([
+            "id_token": jwt(["chatgpt_account_id": "account-A", "email": "a@example.com"]),
+            "access_token": "access-1", "refresh_token": "refresh-1", "expires_in": 3600
+        ]), previous: nil)
+        try store.save(initial)
+        let rotated = try ChatGPTStoredCredentials(tokenData: json([
+            "access_token": "access-2", "refresh_token": "refresh-2", "expires_in": 3600
+        ]), previous: initial)
+        try store.save(rotated)
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o600)
+        XCTAssertEqual(try store.load()?.refreshToken, "refresh-2")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path), ["account.json"])
+
+        let account = ChatGPTAccount(store: store)
+        XCTAssertEqual(account.status, .connected(email: "a@example.com", plan: nil))
+        let credentials = try await account.validCredentials()
+        XCTAssertEqual(credentials.accessToken, "access-2")
+        XCTAssertEqual(credentials.accountID, "account-A")
+
+        account.disconnect()
+        XCTAssertEqual(account.status, .disconnected)
+        XCTAssertNil(try store.load())
+        XCTAssertFalse(ChatGPTAccount(store: store).isConnected)
+    }
+
     func testTokenDecodeRequiresAccountAndRefreshTokenAndRejectsAccountSwitch() throws {
         XCTAssertThrowsError(try ChatGPTStoredCredentials(tokenData: json([
             "access_token": "access", "refresh_token": "refresh"

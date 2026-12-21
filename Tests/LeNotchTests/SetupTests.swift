@@ -10,9 +10,9 @@ final class SetupTests: XCTestCase {
     // MARK: Structure
 
     func testSetupPagesFormOneFlatSidebarWithTheirOwnIcons() {
-        XCTAssertEqual(SetupPage.allCases, [.permissions, .appearance, .dictation, .notifications, .agents, .assistant, .launcher, .tools])
+        XCTAssertEqual(SetupPage.allCases, [.permissions, .appearance, .dictation, .notifications, .agents, .launcher, .tools])
         XCTAssertEqual(SetupPage.allCases.map(\.title),
-                       ["Permissions", "Appearance", "Dictation", "Notifications", "AI & Agents", "Assistant", "Launcher", "Tools"])
+                       ["Permissions", "Appearance", "Dictation", "Notifications", "AI & Agents", "Launcher", "Tools"])
         XCTAssertEqual(SetupPage.allCases.map(\.id), SetupPage.allCases)
         XCTAssertEqual(Set(SetupPage.allCases.map(\.icon)).count, SetupPage.allCases.count, "each page has its own icon")
         for page in SetupPage.allCases { XCTAssertFalse(page.subtitle.isEmpty, page.rawValue) }
@@ -192,7 +192,6 @@ final class SetupTests: XCTestCase {
         case .dictation: (["speech model", "fluid speech pro"], ["nemotron", "hold fn to talk", "keyboard shortcut"])
         case .notifications: (["notifications in the notch"], ["full disk access", "notification settings"])
         case .agents: (["chatgpt"], ["coding agents", "agent sessions"])
-        case .assistant: (["model provider", "gpt 6 luna"], ["daily brief"])
         case .launcher: (["notch preview", "configure"], ["keyboard shortcut"])
         case .tools: (["your tools", "chat", "dictation"], ["restore order", "in menu"])
         }
@@ -281,62 +280,6 @@ final class SetupTests: XCTestCase {
                 XCTAssertTrue(words.contains("esc cancels"), words)
                 XCTAssertFalse(words.contains("cleanup"), "Cleanup remains hidden in both shortcut modes")
             }
-        }
-    }
-
-    func testAssistantShowsTheSilenceDurationOnlyWhenAutoSendIsEnabled() async throws {
-        let suite = "lenotch.test.setup.assistant-voice.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let preferences = AssistantPreferences(defaults: defaults)
-        preferences.silenceDuration = 2.5
-
-        for enabled in [false, true] {
-            preferences.sendAfterPause = enabled
-            for scheme in [ColorScheme.light, .dark] {
-                // Voice Input is below Daily Brief in the scrollable Assistant pane.
-                let size = NSSize(width: 640, height: 880)
-                let view = ScrollView {
-                    SetupAssistantPage(preferences: preferences, reviewPermissions: {}).padding(24)
-                }
-                .background(SetupTheme.card)
-                .environment(\.colorScheme, scheme)
-                .frame(width: size.width, height: size.height)
-                let (window, host) = makeWindow(view, size: size, scheme: scheme)
-                defer { window.close() }
-                let rendered = try await render(host, name: "assistant-voice-\(enabled)-\(scheme)")
-                let words = normalized(rendered.transcript)
-                XCTAssertTrue(words.contains("voice input"), words)
-                XCTAssertTrue(words.contains("send after a pause"), words)
-                XCTAssertEqual(words.contains("silence duration"), enabled, words)
-                XCTAssertEqual(words.contains("2 5 s"), enabled, words)
-            }
-        }
-    }
-
-    func testAssistantShowsAnEveningDailyBriefDeliveryTime() async throws {
-        let suite = "lenotch.test.setup.daily-brief.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let preferences = AssistantPreferences(defaults: defaults)
-        preferences.dailyBriefTime = Date(timeIntervalSinceReferenceDate: 23 * 3600 + 59 * 60)
-        let timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
-
-        for scheme in [ColorScheme.light, .dark] {
-            let size = NSSize(width: 640, height: 880)
-            let view = ScrollView {
-                SetupAssistantPage(preferences: preferences, reviewPermissions: {}).padding(24)
-            }
-            .background(SetupTheme.card)
-            .environment(\.timeZone, timeZone)
-            .environment(\.colorScheme, scheme)
-            .frame(width: size.width, height: size.height)
-            let (window, host) = makeWindow(view, size: size, scheme: scheme)
-            defer { window.close() }
-            let rendered = try await render(host, name: "assistant-daily-brief-\(scheme)")
-            let words = normalized(rendered.transcript)
-            XCTAssertTrue(words.contains("delivery time"), words)
-            XCTAssertTrue(words.contains("11 59") || words.contains("23 59"), words)
         }
     }
 

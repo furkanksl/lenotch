@@ -76,7 +76,6 @@ final class TodoStore {
     @ObservationIgnored private var hasUnsupportedFormat = false
     @ObservationIgnored private var needsRecoveryBackup = false
     @ObservationIgnored private var recoveryNotice: String?
-    @ObservationIgnored private var changeObservers: [UUID: () -> Void] = [:]
 
     private struct SavedVersion: Decodable {
         var version: Int
@@ -116,21 +115,6 @@ final class TodoStore {
     }
 
     // MARK: - Reading
-
-    @discardableResult
-    func addObserver(_ handler: @escaping () -> Void) -> UUID {
-        let token = UUID()
-        changeObservers[token] = handler
-        return token
-    }
-
-    func removeObserver(_ token: UUID) {
-        changeObservers.removeValue(forKey: token)
-    }
-
-    private func notifyObservers() {
-        for observer in changeObservers.values { observer() }
-    }
 
     /// The list on screen: the chosen one, or the first when the choice is gone.
     var selected: TodoList? { lists.first { $0.id == selectedID } ?? lists.first }
@@ -197,31 +181,6 @@ final class TodoStore {
         lists[list].items[item].isDone = done
         lists[list].items[item].completedAt = done ? now : nil
         save()
-    }
-
-    /// Explicitly sets completion state (used by Assistant commit and undo rollback).
-    func setCompleted(_ itemID: UUID, isDone: Bool, now: Date = Date()) {
-        guard let (list, item) = locate(itemID), lists[list].items[item].isDone != isDone else { return }
-        lists[list].items[item].isDone = isDone
-        lists[list].items[item].completedAt = isDone ? now : nil
-        save()
-    }
-
-    /// Removes a to-do directly during an Assistant undo rollback without clobbering TodoViews' own undo banner.
-    func removeItemDirectly(_ itemID: UUID) {
-        guard let (list, item) = locate(itemID) else { return }
-        lists[list].items.remove(at: item)
-        save()
-    }
-
-    /// Finds a list by title (case-insensitive) or falls back to the selected/first list.
-    func listID(named title: String?) -> UUID? {
-        if let raw = title?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            if let exact = lists.first(where: { $0.title.caseInsensitiveCompare(raw) == .orderedSame }) {
-                return exact.id
-            }
-        }
-        return selected?.id ?? lists.first?.id
     }
 
     /// An empty text keeps the old one.
@@ -335,7 +294,6 @@ final class TodoStore {
     }
 
     private func save() {
-        notifyObservers()
         guard let storageURL, !hasUnsupportedFormat else { return }
         do {
             let directory = storageURL.deletingLastPathComponent()

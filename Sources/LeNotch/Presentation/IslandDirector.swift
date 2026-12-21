@@ -31,7 +31,6 @@ final class IslandDirector {
     /// The to-do lists. Without one given the director keeps them in memory only, so a test never touches the real file.
     let todos: TodoStore
     let notes: NotesStore
-    let assistant: AssistantCoordinator
     let videoPlayback = VideoPlaybackState()
     @ObservationIgnored var analytics: Analytics
     @ObservationIgnored private var pendingTraySource: String?
@@ -41,29 +40,17 @@ final class IslandDirector {
          voiceAccountConnected: @escaping () -> Bool = { ChatGPTAccount.shared.isConnected },
          chatDefaults: UserDefaults = .standard, systemUsage: SystemUsageModel? = nil,
          toolMenu: ToolMenuModel? = nil, todos: TodoStore? = nil, notes: NotesStore? = nil,
-         assistant: AssistantCoordinator? = nil,
          analytics: Analytics = .shared) {
         self.prompter = prompter ?? PrompterModel()
-        let resolvedTodos = todos ?? TodoStore(storageURL: nil)
-        let resolvedNotes = notes ?? NotesStore(storageURL: nil)
-        self.todos = resolvedTodos
-        self.notes = resolvedNotes
-        let resolvedSystemUsage = systemUsage ?? SystemUsageModel()
-        self.systemUsage = resolvedSystemUsage
-        let resolvedAssistant = assistant ?? AssistantCoordinator(
-            notesStore: resolvedNotes,
-            todoStore: resolvedTodos,
-            preferences: AssistantPreferences(defaults: chatDefaults),
-            inMemory: true
-        )
-        self.assistant = resolvedAssistant
+        self.todos = todos ?? TodoStore(storageURL: nil)
+        self.notes = notes ?? NotesStore(storageURL: nil)
         self.askVoice = askVoice ?? ChatGPTVoiceSession()
         self.voiceAccountConnected = voiceAccountConnected
         self.chatDefaults = chatDefaults
+        self.systemUsage = systemUsage ?? SystemUsageModel()
         self.toolMenu = toolMenu ?? ToolMenuModel(defaults: chatDefaults)
         self.analytics = analytics
         self.askProvider = ChatPreferences.provider(in: chatDefaults)
-        wireAssistant()
         tray.onGo = { [weak self] page in
             guard let self else { return }
             if page == .launcher {
@@ -1793,7 +1780,6 @@ final class IslandDirector {
             case .system: return CardSize(width: 400, height: 208, radius: 36)
             case .todo: return CardSize(width: 440, height: 324, radius: 36)
             case .notes: return CardSize(width: 460, height: 348, radius: 36)
-            case .assistant: return CardSize(width: 520, height: 364, radius: 36)
             default: break
             }
         }
@@ -1925,91 +1911,6 @@ final class IslandDirector {
     func setLiveContext(_ on: Bool) {
         liveContext = on
         if on { setContext(systemContext) }
-    }
-
-    // MARK: - Personal Assistant
-
-    private(set) var assistantReminderBySerial: [Int: AssistantReminder] = [:]
-    @ObservationIgnored private var pendingAssistantReminder: AssistantReminder?
-
-    private func wireAssistant() {
-        assistant.agendaProvider = { [weak self] in self?.agenda ?? [] }
-        assistant.clipboardProvider = { [weak self] in self?.tray.clips ?? [] }
-        assistant.systemStatusProvider = { [weak self] in self?.formatAssistantSystemStatus() ?? "Mac running normally" }
-        assistant.startTimerHandler = { [weak self] minutes in self?.startTimer(minutes: minutes, source: "assistant") }
-        assistant.isPrivacyBlocked = { [weak self] in
-            guard let self else { return true }
-            return island.context.locked || island.context.presenting || systemContext.locked || systemContext.presenting
-        }
-        assistant.onOpenNotes = { [weak self] noteID in
-            guard let self else { return }
-            if let noteID { notes.select(noteID) }
-            showTool(.notes, source: "assistant")
-        }
-        assistant.onOpenTodo = { [weak self] in
-            self?.showTool(.todo, source: "assistant")
-        }
-        assistant.onOpenSetup = { [weak self] in
-            self?.onNeedsSetup?()
-        }
-        assistant.onPresentReminder = { [weak self] reminder in
-            self?.presentAssistantReminder(reminder)
-        }
-        assistant.onDismissReminderActivity = { [weak self] reminderID in
-            self?.dismissAssistantReminder(id: reminderID)
-        }
-        assistant.onOpenAssistantCard = { [weak self] in
-            self?.showTool(.assistant, source: "reminder")
-        }
-    }
-
-    func assistantReminder(for instance: ActivityInstance) -> AssistantReminder? {
-        assistantReminderBySerial[instance.serial] ?? pendingAssistantReminder ?? assistant.activeAlertReminder
-    }
-
-    func presentAssistantReminder(_ reminder: AssistantReminder) {
-        assistantReminderBySerial = assistantReminderBySerial.filter { serial, _ in
-            island.running.contains { $0.serial == serial } || shownActivity?.serial == serial
-        }
-        guard !island.context.locked, !systemContext.locked else { return }
-        let before = island.running.map(\.serial).max() ?? 0
-        pendingAssistantReminder = reminder
-        show(.assistantReminder, opened: nil, sample: false)
-        pendingAssistantReminder = nil
-        guard let a = island.running.first(where: { $0.id == .assistantReminder && $0.serial > before }) else { return }
-        assistantReminderBySerial[a.serial] = reminder
-        kick(45)
-        changed()
-    }
-
-    func dismissAssistantReminder(id: String) {
-        for (serial, item) in assistantReminderBySerial where item.id == id && island.running.contains(where: { $0.serial == serial }) {
-            end(serial: serial)
-        }
-        changed()
-    }
-
-    private func formatAssistantSystemStatus() -> String {
-        var parts: [String] = []
-        if let p = power ?? PowerMonitor.current() {
-            parts.append("Battery \(p.level)% (\(p.status))")
-        }
-        let snap = systemUsage.snapshot
-        if let cpu = snap.cpuFraction {
-            parts.append("CPU \(Int((cpu * 100).rounded()))%")
-        }
-        if let mem = snap.memory {
-            let usedGB = Double(mem.usedBytes) / 1_073_741_824
-            let totalGB = Double(mem.totalBytes) / 1_073_741_824
-            parts.append(String(format: "Memory %.1f / %.0f GB", usedGB, totalGB))
-        }
-        if let disk = snap.storage {
-            let availGB = Double(disk.availableBytes) / 1_073_741_824
-            parts.append(String(format: "Disk %.0f GB free", availGB))
-        }
-        let appMB = LocalMLXAssistantProvider.currentResidentMemoryMB()
-        if appMB > 0 { parts.append("LeNotch footprint \(appMB) MB") }
-        return parts.isEmpty ? "Mac running normally" : parts.joined(separator: " · ")
     }
 
     // MARK: - Quick ask (agents phase 3, docs/superpowers/specs/2026-11-06-quick-ask-native-design.md)
@@ -2379,8 +2280,6 @@ final class IslandDirector {
     func stopAll() {
         systemUsage.stop()
         askVoice.stop()
-        assistant.cancelCurrentTurn()
-        assistant.speech.cancel()
         for t in [hudEnd, pulseLoop, closing, hoverOff, leaving, shownClear] { t?.cancel() }
         for t in transientEnds.values { t.cancel() }
         transientEnds = [:]; hudEnd = nil; pulseLoop = nil; closing = nil; hoverOff = nil; leaving = nil; shownClear = nil
@@ -2518,8 +2417,8 @@ final class IslandDirector {
         guard island.hovered || island.peekBall != nil, hoverOff == nil, !pressed, !scrubbing else { return }
         if island.holdsOpen { return }      // closes by its buttons, the notch or a click outside
         if askVoiceOpen { return }
-        // Notes, To-do, and Assistant stay open when the pointer moves away; clicking outside, the notch, or their shortcut closes them.
-        if island.opened && groups.tray && (tray.page == .notes || tray.page == .todo || tray.page == .assistant) { return }
+        // Notes and To-do stay open when the pointer moves away; clicking outside, the notch, or their shortcut closes them.
+        if island.opened && groups.tray && (tray.page == .notes || tray.page == .todo) { return }
         if island.opened && (replyFocused || notificationInbox.composing || notificationInbox.submitting) { return }
         let t = tuning()
         hoverOff = schedule(island.opened ? t.closeDelay : t.leaveDelay) { [weak self] in
@@ -2676,8 +2575,7 @@ final class IslandDirector {
         // A video watched in the island stays until its × (owner, 11-11: "it should stay even when you click away").
         let watching = island.mediaFocus && island.focusVideo
         let prompting = island.instance(island.cardOwner)?.id == .prompter
-        let assistantBusy = groups.tray && tray.page == .assistant && (assistant.speech.isActive || assistant.isStreaming)
-        guard island.opened, !pressed, !scrubbing, !askOpenHere, !watching, !prompting, !assistantBusy else { return }
+        guard island.opened, !pressed, !scrubbing, !askOpenHere, !watching, !prompting else { return }
         hoverOff?.cancel(); hoverOff = nil
         send(.close)
     }

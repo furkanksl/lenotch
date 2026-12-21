@@ -15,8 +15,6 @@ public enum ActivityID: String, CaseIterable, Sendable {
     /// Any app's notification (11-07, docs/superpowers/specs/2026-11-07-notifications-design.md): in the ears for a few
     /// seconds, its card opens on hover; the director holds which one (`IslandDirector.notice(for:)`).
     case notice
-    /// A due LeNotch Personal Assistant reminder or scheduled brief notification.
-    case assistantReminder
 
     /// Shows only in the ears: a press opens nothing.
     public var earsOnly: Bool { self == .lockScreen || self == .unlocked }
@@ -62,7 +60,7 @@ public struct ActivitySpec: Sendable {
         switch id {
         case .voice: 0
         case .call, .meeting, .download, .messages, .incoming, .camera, .prompter,
-             .chess, .agentLimit, .agentBack, .notice, .assistantReminder: 20
+             .chess, .agentLimit, .agentBack, .notice: 20
         default: 14
         }
     }
@@ -95,7 +93,6 @@ public struct ActivitySpec: Sendable {
         case .lockScreen: "Locked"
         case .unlocked: "Unlocked"
         case .notice: "Notification"
-        case .assistantReminder: "Reminder"
         }
     }
     /// Worth a ball when it isn't in the ears (11-06: downloads never are; they stay in the list and the menu).
@@ -164,9 +161,6 @@ public struct ActivitySpec: Sendable {
             ActivitySpec(id: .agentBack, tier: .transient, ear: 112,
                          card: CardSize(width: 372, height: 84, radius: 42), transient: 4, opens: false,
                          pulse: nil, colorHex: green),
-            ActivitySpec(id: .assistantReminder, tier: .live, ear: 96,
-                         card: CardSize(width: 420, height: 184, radius: 36), transient: nil, opens: true,
-                         pulse: nil, colorHex: "#64D2FF"),
         ]
         return Dictionary(uniqueKeysWithValues: specs.map { ($0.id, $0) })
     }()

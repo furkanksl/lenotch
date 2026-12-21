@@ -34,24 +34,23 @@ final class ToolMenuTests: XCTestCase {
 
     // MARK: Model
 
-    func testTheMenuStartsWithTwelveToolsAndUsageAndNotificationsHidden() throws {
+    func testTheMenuStartsWithElevenToolsAndUsageAndNotificationsHidden() throws {
         let model = ToolMenuModel(defaults: try defaults())
         XCTAssertEqual(model.visible.map(\.title),
-                       ["Chat", "Dictation", "Prompter", "Today", "Launcher", "Clipboard", "Shelf", "Shortcuts", "System", "To-do", "Notes", "Assistant"])
+                       ["Chat", "Dictation", "Prompter", "Today", "Launcher", "Clipboard", "Shelf", "Shortcuts", "System", "To-do", "Notes"])
         XCTAssertFalse(model.isEnabled(.usage))
         XCTAssertFalse(model.isEnabled(.notifications))
-        XCTAssertEqual(TrayTool.allCases.count, 14)
+        XCTAssertEqual(TrayTool.allCases.count, 13)
         XCTAssertEqual(TrayTool.allCases.last, .notifications)
         XCTAssertEqual(model.rows.map { $0.map(\.menuLabel) },
                        [["Chat", "Dictation", "Prompter", "Today", "Launcher"],
                         ["Clipboard", "Shelf", "Shortcuts", "System", "To-do"],
-                        ["Notes", "Assistant"]],
-                       "Assistant follows Notes, while Usage starts hidden")
+                        ["Notes"]],
+                       "Notes follows To-do, while Usage starts hidden")
         XCTAssertEqual(model.cardHeight, ToolMenuModel.cardHeight(rows: 3))
         XCTAssertEqual(ToolMenuModel.cardHeight(rows: 2), Island.trayOnly.height, "Two rows are the card's long-standing height")
         XCTAssertTrue(model.setEnabled(.notes, false))
-        XCTAssertTrue(model.setEnabled(.assistant, false))
-        XCTAssertEqual(model.cardHeight, Island.trayOnly.height, "Hiding Notes and Assistant leaves ten tools in two rows")
+        XCTAssertEqual(model.cardHeight, Island.trayOnly.height, "Hiding Notes leaves ten tools in two rows")
     }
 
     func testUsageCanStillBeEnabledAndItsExplicitChoiceSurvivesTheNewDefault() throws {
@@ -114,23 +113,25 @@ final class ToolMenuTests: XCTestCase {
 
     func testStoredChoicesThatHideEverythingShowTheDefaultsInstead() throws {
         let store = try defaults()
-        store.set(Dictionary(uniqueKeysWithValues: TrayTool.allCases.map { ($0.rawValue, false) }), forKey: ToolMenuModel.storageKey)
+        var choices = Dictionary(uniqueKeysWithValues: TrayTool.allCases.map { ($0.rawValue, false) })
+        choices["assistant"] = true
+        store.set(choices, forKey: ToolMenuModel.storageKey)
         let model = ToolMenuModel(defaults: store)
-        XCTAssertEqual(model.visible.count, 12, "A menu with nothing in it is a dead end")
+        XCTAssertEqual(model.visible.count, 11, "A menu with nothing in it is a dead end")
         XCTAssertFalse(model.isEnabled(.usage))
         XCTAssertFalse(model.isEnabled(.notifications))
         store.set("not a dictionary", forKey: ToolMenuModel.storageKey)
-        XCTAssertEqual(ToolMenuModel(defaults: store).visible.count, 12)
+        XCTAssertEqual(ToolMenuModel(defaults: store).visible.count, 11)
     }
 
     func testRowsHoldFiveToolsAndTheCardGrowsAFullRowAtATime() throws {
         let model = ToolMenuModel(defaults: try defaults())
-        XCTAssertEqual(model.rows.map(\.count), [5, 5, 2])
+        XCTAssertEqual(model.rows.map(\.count), [5, 5, 1])
         XCTAssertTrue(model.setEnabled(.notifications, true))
-        XCTAssertEqual(model.rows.map(\.count), [5, 5, 3])
-        XCTAssertEqual(model.rows[2], [.notes, .assistant, .notifications])
+        XCTAssertEqual(model.rows.map(\.count), [5, 5, 2])
+        XCTAssertEqual(model.rows[2], [.notes, .notifications])
         XCTAssertEqual(model.cardHeight, 237)
-        for tool in [TrayTool.notes, .assistant, .notifications] { model.setEnabled(tool, false) }
+        for tool in [TrayTool.notes, .notifications] { model.setEnabled(tool, false) }
         XCTAssertEqual(model.rows.map(\.count), [5, 5])
         XCTAssertEqual(model.cardHeight, 168)
         for tool in [TrayTool.clipboard, .shelf, .shortcuts, .system, .todo] { model.setEnabled(tool, false) }
@@ -210,12 +211,11 @@ final class ToolMenuTests: XCTestCase {
         XCTAssertEqual(director.presentationCard(player: player), CardSize(width: 372, height: 237, radius: 34),
                        "The default menu is three rows, Notes alone on the last")
         model.setEnabled(.notes, false)
-        model.setEnabled(.assistant, false)
         XCTAssertEqual(director.presentationCard(player: player), Island.trayOnly)
         model.setEnabled(.notifications, true)
         model.setEnabled(.notes, true)
         XCTAssertEqual(director.presentationCard(player: player), CardSize(width: 372, height: 237, radius: 34))
-        for tool in [TrayTool.clipboard, .shelf, .shortcuts, .usage, .system, .todo, .notes, .assistant, .notifications] { model.setEnabled(tool, false) }
+        for tool in [TrayTool.clipboard, .shelf, .shortcuts, .usage, .system, .todo, .notes, .notifications] { model.setEnabled(tool, false) }
         XCTAssertEqual(director.presentationCard(player: player), CardSize(width: 372, height: 99, radius: 34))
 
         // The shape the notch grows into is the one the card reports.
@@ -252,7 +252,7 @@ final class ToolMenuTests: XCTestCase {
         model.setEnabled(.system, false)
         XCTAssertEqual(director.tray.page, .main)
         XCTAssertTrue(director.groups.tray, "The menu stays open")
-        XCTAssertEqual(director.toolMenu.rows.flatMap { $0 }.count, 10)
+        XCTAssertEqual(director.toolMenu.rows.flatMap { $0 }.count, 9)
     }
 
     func testAHiddenToolIsStillReachableWhereItsOwnShortcutOrEventOpensIt() throws {
@@ -369,23 +369,23 @@ final class ToolMenuTests: XCTestCase {
         }
     }
 
-    func testTheDefaultMenuDrawsThreeRowsWithNotesAndAssistantCentered() throws {
+    func testTheDefaultMenuDrawsThreeRowsWithNotesCentered() throws {
         let defaultTools = Set(TrayTool.allCases.filter(\.enabledByDefault))
         try assertMenu(defaultTools, rows: [[.chat, .dictation, .prompter, .today, .launcher],
                                             [.clipboard, .shelf, .shortcuts, .system, .todo],
-                                            [.notes, .assistant]])
+                                            [.notes]])
     }
 
-    func testHidingNotesAndAssistantFitsTheOtherDefaultToolsInTwoRows() throws {
-        let tools = Set(TrayTool.allCases.filter { $0.enabledByDefault && $0 != .notes && $0 != .assistant })
+    func testHidingNotesFitsTheOtherDefaultToolsInTwoRows() throws {
+        let tools = Set(TrayTool.allCases.filter { $0.enabledByDefault && $0 != .notes })
         try assertMenu(tools, rows: [[.chat, .dictation, .prompter, .today, .launcher],
                                      [.clipboard, .shelf, .shortcuts, .system, .todo]])
     }
 
-    func testAllEnabledToolsCenterToDoNotesAssistantAndInboxOnTheThirdRow() throws {
+    func testAllEnabledToolsCenterToDoNotesAndInboxOnTheThirdRow() throws {
         try assertMenu(Set(TrayTool.allCases), rows: [[.chat, .dictation, .prompter, .today, .launcher],
                                                       [.clipboard, .shelf, .shortcuts, .usage, .system],
-                                                      [.todo, .notes, .assistant, .notifications]])
+                                                      [.todo, .notes, .notifications]])
     }
 
     func testEightToolsDrawTwoRowsOfFour() throws {
@@ -407,9 +407,9 @@ final class ToolMenuTests: XCTestCase {
 
     func testMenuDrawsPersistedCustomOrderWhileHiddenToolsKeepTheirPlaces() throws {
         try assertMenu(Set(TrayTool.allCases.filter(\.enabledByDefault)), rows: [
-            [.assistant, .notes, .todo, .system, .shortcuts],
-            [.shelf, .clipboard, .launcher, .today, .prompter],
-            [.dictation, .chat],
+            [.notes, .todo, .system, .shortcuts, .shelf],
+            [.clipboard, .launcher, .today, .prompter, .dictation],
+            [.chat],
         ], order: Array(TrayTool.allCases.reversed()))
     }
 
@@ -418,7 +418,7 @@ final class ToolMenuTests: XCTestCase {
     private func settingsImage(of page: SetupToolsPage, scheme: ColorScheme) throws -> CGImage {
         let view = page
             .padding(24)
-            .frame(width: 700, height: 1260, alignment: .topLeading)
+            .frame(width: 700, height: 1180, alignment: .topLeading)
             .background(scheme == .dark ? Color(red: 0.09, green: 0.09, blue: 0.086) : .white)
             .environment(\.colorScheme, scheme)
         let renderer = ImageRenderer(content: view)
@@ -453,7 +453,7 @@ final class ToolMenuTests: XCTestCase {
 
     /// Isolate the title column so shortcut glyphs and switch labels cannot merge with tool names.
     private func titlePositions(in image: CGImage) throws -> [(tool: TrayTool, bounds: CGRect)] {
-        let read = try recognizedText(in: image, crop: CGRect(x: 84, y: 80, width: 340, height: 1100))
+        let read = try recognizedText(in: image, crop: CGRect(x: 84, y: 80, width: 340, height: 1000))
         return TrayTool.allCases.compactMap { tool in
             read.first { normalizedLabel($0.text) == normalizedLabel(tool.title) }.map { (tool, $0.bounds) }
         }.sorted { $0.bounds.midY < $1.bounds.midY }
@@ -467,9 +467,9 @@ final class ToolMenuTests: XCTestCase {
             let image = try settingsImage(of: SetupToolsPage(model: model, shortcuts: shortcuts), scheme: scheme)
             let read = try recognizedText(in: image).map(\.text).joined(separator: " ").lowercased()
             let titles = try titlePositions(in: image)
-            XCTAssertEqual(titles.map(\.tool), TrayTool.allCases, "All fourteen tools share one list in \(scheme): \(read)")
+            XCTAssertEqual(titles.map(\.tool), TrayTool.allCases, "All thirteen tools share one list in \(scheme): \(read)")
             XCTAssertTrue(read.contains("your tools"), read)
-            XCTAssertTrue(read.contains("14 tools") && read.contains("12 in menu"),
+            XCTAssertTrue(read.contains("13 tools") && read.contains("11 in menu"),
                           "The default count describes the list and menu separately: \(read)")
             XCTAssertTrue(read.contains("shortcut") && read.contains("in menu"), "The columns are labelled: \(read)")
             XCTAssertTrue(read.contains("restore order") && read.contains("preview menu"), read)
@@ -509,14 +509,14 @@ final class ToolMenuTests: XCTestCase {
         let image = try settingsImage(of: SetupToolsPage(model: model, shortcuts: shortcuts), scheme: .light)
         let titles = try titlePositions(in: image)
         let note = try XCTUnwrap(titles.first { $0.tool == .notes })
-        let next = try XCTUnwrap(titles.first { $0.tool == .assistant })
+        let next = try XCTUnwrap(titles.first { $0.tool == .notifications })
         let read = try recognizedText(in: image)
         let conflict = try XCTUnwrap(read.first { $0.text.lowercased().contains("already in use") }, "Read: \(read.map(\.text))")
 
         XCTAssertGreaterThan(conflict.bounds.minY, note.bounds.maxY, "Conflict feedback belongs beneath Notes")
-        XCTAssertLessThan(conflict.bounds.maxY, next.bounds.minY, "Conflict feedback leaves Assistant readable")
+        XCTAssertLessThan(conflict.bounds.maxY, next.bounds.minY, "Conflict feedback leaves Notifications readable")
         XCTAssertGreaterThan(next.bounds.midY - note.bounds.midY, 60, "Only the affected row expands for feedback")
-        XCTAssertEqual(titles.count, 14, "A conflict must not push any tool out of the rendered list")
+        XCTAssertEqual(titles.count, 13, "A conflict must not push any tool out of the rendered list")
     }
 
     func testSetupExplainsWhyTheLastToolCannotBeTurnedOff() throws {
@@ -524,7 +524,7 @@ final class ToolMenuTests: XCTestCase {
         let model = ToolMenuModel(defaults: store)
         for tool in TrayTool.allCases.dropFirst() { model.setEnabled(tool, false) }
         let read = try words(of: SetupToolsPage(model: model, shortcuts: ToolShortcutSettings(defaults: store)), scheme: .light)
-        XCTAssertTrue(read.contains("14 tools") && read.contains("1 in menu"), read)
+        XCTAssertTrue(read.contains("13 tools") && read.contains("1 in menu"), read)
         XCTAssertTrue(read.contains("keep at least one tool visible"), read)
     }
 
@@ -537,9 +537,9 @@ final class ToolMenuTests: XCTestCase {
         page.isOn(.notifications).wrappedValue = true
         XCTAssertTrue(page.isOn(.notifications).wrappedValue)
         XCTAssertTrue(ToolMenuModel(defaults: store).isEnabled(.notifications), "The choice is stored")
-        XCTAssertEqual(model.rows.map(\.count), [5, 5, 3])
+        XCTAssertEqual(model.rows.map(\.count), [5, 5, 2])
         page.isOn(.chat).wrappedValue = false
-        XCTAssertEqual(model.visible.count, 12)
+        XCTAssertEqual(model.visible.count, 11)
         XCTAssertFalse(page.isOn(.chat).wrappedValue)
         for tool in TrayTool.allCases.dropFirst() { page.isOn(tool).wrappedValue = false }
         XCTAssertEqual(model.visible.count, 1)

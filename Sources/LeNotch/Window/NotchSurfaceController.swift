@@ -43,17 +43,7 @@ final class NotchSurfaceController {
     /// Room for the card plus its glow, even dragged down: at 300 pt the glow was cut off in a hard line.
     static let panelSize = CGSize(width: 760, height: 420)
 
-    let director: IslandDirector = {
-        let assistant = AssistantCoordinator(
-            notesStore: .shared,
-            todoStore: .shared,
-            preferences: .shared,
-            fileStore: AssistantFileStore(),
-            inMemory: false
-        )
-        AssistantCoordinator.shared = assistant
-        return IslandDirector(toolMenu: .shared, todos: .shared, notes: .shared, assistant: assistant)
-    }()
+    let director = IslandDirector(toolMenu: .shared, todos: .shared, notes: .shared)
     /// What's playing on the Mac (P2): the adapter, else the players' notifications.
     private let nowPlaying = NowPlayingMonitor(adapter: AdapterLocation.find(sourceRoot: NotchSurfaceController.sourceRoot))
     /// Where you are on the Mac (P3).
@@ -205,7 +195,6 @@ final class NotchSurfaceController {
         director.typingNow = { [weak self] in self?.desktop.typingNow() ?? false }
         desktop.start()
         startLiveActivities()
-        director.assistant.start()
         updateReduceMotion()
         syncContentSettings()
         observeSystem()
@@ -225,7 +214,6 @@ final class NotchSurfaceController {
 
     /// Stops the Now Playing feed (the adapter's perl process goes with it) and the key tap.
     func stop() {
-        director.assistant.stop()
         launcherFan.stop()
         director.prompter.pause()
         bars.shutdown()

@@ -203,7 +203,7 @@ final class ToolShortcutRecorderTests: XCTestCase {
             try await prepareAccessibilityHost(host)
             let buttons = accessibilityNodes(host).filter { $0.accessibilityRole() == .button }
             let recorders = buttons.filter { $0.accessibilityLabel()?.hasPrefix("Change ") == true }
-            XCTAssertEqual(recorders.count, 14)
+            XCTAssertEqual(recorders.count, 13)
             for target in ToolShortcutTarget.allCases {
                 let button = try XCTUnwrap(recorders.first { $0.accessibilityLabel() == "Change \(target.title) shortcut" })
                 XCTAssertEqual(button.accessibilityValue() as? String, settings.binding(for: target)?.display ?? "Not set")
@@ -336,10 +336,10 @@ final class ToolShortcutRecorderTests: XCTestCase {
             for label in ["your tools", "shortcut", "in menu", "restore order", "preview menu"] {
                 XCTAssertTrue(text.contains(label), "Missing \(label) in \(scheme): \(text)")
             }
-            XCTAssertEqual(ToolShortcutTarget.allCases.count, 14)
+            XCTAssertEqual(ToolShortcutTarget.allCases.count, 13)
             // The dedicated menu/row tests verify every title's pixel position. Here use
             // representative enabled rows: Vision may omit dimmed hidden-tool labels.
-            for target in [ToolShortcutTarget.chat, .clipboard, .todo, .notes, .assistant] {
+            for target in [ToolShortcutTarget.chat, .clipboard, .todo, .notes] {
                 let title = target.title.lowercased()
                 // Vision can group the icon, name and shortcut into one observation. Match
                 // complete words in the transcript instead of relying on OCR line breaks.

@@ -34,18 +34,18 @@ final class ToolShortcutTests: XCTestCase {
 
     // MARK: Bindings and validation
 
-    func testAllToolsFollowMenuOrderAndExactlySevenHaveDefaults() throws {
+    func testAllToolsFollowMenuOrderAndExactlySixHaveDefaults() throws {
         let store = try defaults()
         let settings = ToolShortcutSettings(defaults: store)
         XCTAssertEqual(ToolShortcutTarget.allCases,
                        [.chat, .dictation, .prompter, .today, .launcher, .clipboard, .shelf,
-                        .shortcuts, .usage, .system, .todo, .notes, .assistant, .notifications])
+                        .shortcuts, .usage, .system, .todo, .notes, .notifications])
         XCTAssertEqual(ToolShortcutTarget.allCases.map(\.tool), TrayTool.allCases)
         XCTAssertEqual(ToolShortcutTarget.allCases.map(\.title), TrayTool.allCases.map(\.title))
         XCTAssertEqual(ToolShortcutTarget.allCases.map(\.page), TrayTool.allCases.map(\.page))
         XCTAssertEqual(ToolShortcutTarget.allCases.map(\.icon), TrayTool.allCases.map(\.icon))
         XCTAssertEqual(ToolShortcutTarget.allCases.compactMap { settings.binding(for: $0)?.display },
-                       ["⌥Space", "⌥D", "⌥A", "⌥C", "⌥T", "⌥N", "⌥P"])
+                       ["⌥Space", "⌥D", "⌥A", "⌥C", "⌥T", "⌥N"])
         for target in ToolShortcutTarget.allCases {
             XCTAssertEqual(settings.binding(for: target), target.defaultBinding)
         }
@@ -218,7 +218,7 @@ final class ToolShortcutTests: XCTestCase {
         XCTAssertEqual(Set(settings.failures.keys), [.todo, .notes])
         XCTAssertTrue(settings.failures[.todo]?.contains("Notes") == true)
         XCTAssertTrue(settings.failures[.notes]?.contains("To-do") == true)
-        XCTAssertEqual(registrar.handles.count, 5)
+        XCTAssertEqual(registrar.handles.count, 4)
         XCTAssertFalse(registrar.handles.contains { $0.binding == binding(kVK_ANSI_N) })
         XCTAssertEqual(store.data(forKey: ToolShortcutSettings.storageKey), data)
         XCTAssertTrue(settings.reset(.todo))
@@ -227,18 +227,20 @@ final class ToolShortcutTests: XCTestCase {
         controller.stop()
     }
 
-    func testValidSwappedBindingsAndExplicitDisabledChoicesAreRestored() throws {
+    func testSavedBindingsSurviveRemovalOfTheAssistantShortcut() throws {
         let store = try defaults()
         let data = try JSONSerialization.data(withJSONObject: [
             "todo": ["binding": ["keyCode": kVK_ANSI_N, "modifiers": optionKey]],
             "notes": ["binding": ["keyCode": kVK_ANSI_T, "modifiers": optionKey]],
             "clipboard": [:],
+            "assistant": ["binding": ["keyCode": kVK_ANSI_P, "modifiers": optionKey]],
         ])
         store.set(data, forKey: ToolShortcutSettings.storageKey)
         let settings = ToolShortcutSettings(defaults: store)
         XCTAssertEqual(settings.binding(for: .todo), ToolShortcutTarget.notes.defaultBinding)
         XCTAssertEqual(settings.binding(for: .notes), ToolShortcutTarget.todo.defaultBinding)
         XCTAssertNil(settings.binding(for: .clipboard))
+        XCTAssertNil(settings.validationError(for: binding(kVK_ANSI_P), target: .prompter))
     }
 
     func testLegacyFalseTogglesMigrateToDisabledWithoutChangingOtherDefaultsOrDeletingOldKeys() throws {
@@ -340,7 +342,7 @@ final class ToolShortcutTests: XCTestCase {
         let store = try defaults()
         let settings = ToolShortcutSettings(defaults: store)
         let keyCodes = [kVK_ANSI_B, kVK_ANSI_E, kVK_ANSI_F, kVK_ANSI_G, kVK_ANSI_I, kVK_ANSI_J,
-                        kVK_ANSI_K, kVK_ANSI_L, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_R, kVK_ANSI_S, kVK_ANSI_U, kVK_ANSI_V]
+                        kVK_ANSI_K, kVK_ANSI_L, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_R, kVK_ANSI_S, kVK_ANSI_U]
         let replacements = keyCodes.map { binding($0, controlKey | optionKey) }
         for (target, replacement) in zip(ToolShortcutTarget.allCases, replacements) {
             XCTAssertTrue(settings.setBinding(replacement, for: target), target.title)
@@ -425,7 +427,7 @@ final class ToolShortcutTests: XCTestCase {
         controller.start { opened.append($0) }
         XCTAssertEqual(registrar.handles.map(\.binding), ToolShortcutTarget.allCases.compactMap(\.defaultBinding))
         registrar.handles.forEach { $0.fire() }
-        XCTAssertEqual(opened, [.chat, .dictation, .launcher, .clipboard, .todo, .notes, .assistant])
+        XCTAssertEqual(opened, [.chat, .dictation, .launcher, .clipboard, .todo, .notes])
         controller.stop()
         XCTAssertTrue(registrar.handles.allSatisfy { $0.unregisterCount == 1 })
     }
@@ -443,10 +445,10 @@ final class ToolShortcutTests: XCTestCase {
         controller.stop()
     }
 
-    func testControllerCanRouteAllFourteenTargetsWithoutGlobalKeyRegistration() throws {
+    func testControllerCanRouteAllThirteenTargetsWithoutGlobalKeyRegistration() throws {
         let settings = ToolShortcutSettings(defaults: try defaults())
         let keyCodes = [kVK_ANSI_B, kVK_ANSI_E, kVK_ANSI_F, kVK_ANSI_G, kVK_ANSI_I, kVK_ANSI_J,
-                        kVK_ANSI_K, kVK_ANSI_L, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_R, kVK_ANSI_S, kVK_ANSI_U, kVK_ANSI_V]
+                        kVK_ANSI_K, kVK_ANSI_L, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_R, kVK_ANSI_S, kVK_ANSI_U]
         for (target, code) in zip(ToolShortcutTarget.allCases, keyCodes) {
             XCTAssertTrue(settings.setBinding(binding(code, controlKey | optionKey), for: target))
         }
@@ -454,7 +456,7 @@ final class ToolShortcutTests: XCTestCase {
         let controller = ToolShortcutController(settings: settings, register: registrar.register)
         var opened: [ToolShortcutTarget] = []
         controller.start { opened.append($0) }
-        XCTAssertEqual(registrar.handles.count, 14)
+        XCTAssertEqual(registrar.handles.count, 13)
         registrar.handles.forEach { $0.fire() }
         XCTAssertEqual(opened, ToolShortcutTarget.allCases)
         controller.stop()
@@ -491,9 +493,9 @@ final class ToolShortcutTests: XCTestCase {
         XCTAssertTrue(settings.setBinding(nil, for: .notes))
         try XCTUnwrap(old.first { $0.binding == ToolShortcutTarget.notes.defaultBinding }).fire()
         controller.refresh()
-        XCTAssertEqual(registrar.handles.count, 13)
-        XCTAssertEqual(Array(registrar.handles.suffix(6)).map(\.binding),
-                       [ToolShortcutTarget.chat, .dictation, .launcher, .clipboard, .todo, .assistant].compactMap(\.defaultBinding))
+        XCTAssertEqual(registrar.handles.count, 11)
+        XCTAssertEqual(Array(registrar.handles.suffix(5)).map(\.binding),
+                       [ToolShortcutTarget.chat, .dictation, .launcher, .clipboard, .todo].compactMap(\.defaultBinding))
         XCTAssertTrue(opened.isEmpty)
         controller.stop()
     }
@@ -509,14 +511,14 @@ final class ToolShortcutTests: XCTestCase {
         old.forEach { $0.fire() }
         XCTAssertTrue(opened.isEmpty)
         controller.refresh()
-        XCTAssertEqual(registrar.handles.count, 7, "No registration is attempted while recording")
+        XCTAssertEqual(registrar.handles.count, 6, "No registration is attempted while recording")
         XCTAssertTrue(old.allSatisfy { $0.unregisterCount == 1 })
         settings.endRecording()
         controller.refresh()
         old.forEach { $0.fire() }
         XCTAssertTrue(opened.isEmpty)
         registrar.handles.last?.fire()
-        XCTAssertEqual(opened, [.assistant])
+        XCTAssertEqual(opened, [.notes])
         controller.stop()
     }
 
@@ -530,7 +532,7 @@ final class ToolShortcutTests: XCTestCase {
         settings.endRecording()
         XCTAssertTrue(registrar.handles.isEmpty, "AppDelegate, not this owner, observes recording changes")
         controller.refresh()
-        XCTAssertEqual(registrar.handles.count, 7)
+        XCTAssertEqual(registrar.handles.count, 6)
         controller.stop()
     }
 
@@ -546,7 +548,7 @@ final class ToolShortcutTests: XCTestCase {
         controller.refresh()
         old.forEach { $0.fire() }
         XCTAssertTrue(opened.isEmpty)
-        XCTAssertEqual(registrar.handles.count, 7)
+        XCTAssertEqual(registrar.handles.count, 6)
         XCTAssertTrue(old.allSatisfy { $0.unregisterCount == 1 })
     }
 
@@ -562,7 +564,7 @@ final class ToolShortcutTests: XCTestCase {
         old.forEach { $0.fire() }
         registrar.handles.last?.fire()
         XCTAssertTrue(first.isEmpty)
-        XCTAssertEqual(second, [.assistant])
+        XCTAssertEqual(second, [.notes])
         XCTAssertTrue(old.allSatisfy { $0.unregisterCount == 1 })
         controller.stop()
     }
@@ -576,11 +578,11 @@ final class ToolShortcutTests: XCTestCase {
         XCTAssertEqual(Set(settings.failures.keys), [.notes])
         XCTAssertTrue(settings.failures[.notes]?.contains("⌥N") == true)
         XCTAssertEqual(settings.binding(for: .notes), ToolShortcutTarget.notes.defaultBinding)
-        XCTAssertEqual(registrar.handles.count, 6)
+        XCTAssertEqual(registrar.handles.count, 5)
         registrar.failures = []
         controller.refresh()
         XCTAssertTrue(settings.failures.isEmpty)
-        XCTAssertEqual(registrar.handles.count, 13)
+        XCTAssertEqual(registrar.handles.count, 11)
         controller.stop()
     }
 

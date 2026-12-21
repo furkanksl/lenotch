@@ -4,7 +4,7 @@ import Observation
 import OSLog
 
 enum ToolShortcutTarget: String, CaseIterable, Identifiable, Sendable {
-    case chat, dictation, prompter, today, launcher, clipboard, shelf, shortcuts, usage, system, todo, notes, assistant, notifications
+    case chat, dictation, prompter, today, launcher, clipboard, shelf, shortcuts, usage, system, todo, notes, notifications
 
     var id: Self { self }
 
@@ -22,7 +22,6 @@ enum ToolShortcutTarget: String, CaseIterable, Identifiable, Sendable {
         case .system: .system
         case .todo: .todo
         case .notes: .notes
-        case .assistant: .assistant
         case .notifications: .notifications
         }
     }
@@ -43,7 +42,6 @@ enum ToolShortcutTarget: String, CaseIterable, Identifiable, Sendable {
         case .clipboard: key = kVK_ANSI_C
         case .todo: key = kVK_ANSI_T
         case .notes: key = kVK_ANSI_N
-        case .assistant: key = kVK_ANSI_P
         case .prompter, .today, .shelf, .shortcuts, .usage, .system, .notifications: return nil
         }
         return ToolKeyBinding(keyCode: key, modifiers: optionKey)
